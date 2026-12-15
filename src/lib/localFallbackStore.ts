@@ -175,7 +175,20 @@ function readLocalStore(): LocalStoreData {
       obligations: Array.isArray(parsed.obligations) ? parsed.obligations : [],
       payments: Array.isArray(parsed.payments) ? parsed.payments : [],
       vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : [],
-      vehicleExpenses: Array.isArray(parsed.vehicleExpenses) ? parsed.vehicleExpenses : [],
+      vehicleExpenses: Array.isArray(parsed.vehicleExpenses)
+        ? parsed.vehicleExpenses.map((ve) => ({
+            ...ve,
+            downPayment: typeof ve.downPayment === 'number' && Number.isFinite(ve.downPayment) ? ve.downPayment : 0,
+            totalInstallments:
+              typeof ve.totalInstallments === 'number' && Number.isFinite(ve.totalInstallments)
+                ? ve.totalInstallments
+                : 0,
+            paidInstallments:
+              typeof ve.paidInstallments === 'number' && Number.isFinite(ve.paidInstallments)
+                ? ve.paidInstallments
+                : 0,
+          }))
+        : [],
     };
   } catch {
     return {
@@ -844,19 +857,43 @@ export const localFallbackStore = {
     if (!title) {
       throw new Error('Indique a descrição do gasto.');
     }
+    const category: VehicleExpenseCategory = VALID_VEHICLE_CATEGORIES.includes(draft.category)
+      ? draft.category
+      : 'other';
+    const isInstallment = category === 'installment';
+    const downPayment = isInstallment ? clampNumber(draft.downPayment, 0, 100000000) : 0;
+    const totalInstallments = isInstallment
+      ? Math.round(clampNumber(draft.totalInstallments, 0, 600))
+      : 0;
+    const paidInstallments = isInstallment
+      ? Math.round(
+          clampNumber(
+            draft.paidInstallments,
+            0,
+            totalInstallments > 0 ? totalInstallments : 600,
+          ),
+        )
+      : 0;
+    const isPaid =
+      isInstallment && totalInstallments > 0
+        ? paidInstallments >= totalInstallments
+        : draft.isPaid !== false;
     const now = new Date().toISOString();
     const expense: VehicleExpense = {
       id: makeId('vexp'),
       ownerId: user.id,
       vehicleId,
-      category: VALID_VEHICLE_CATEGORIES.includes(draft.category) ? draft.category : 'other',
+      category,
       title,
       provider: clampString(draft.provider, 80),
       amount: clampNumber(draft.amount, 0.01, 10000000),
       date: DATE_REGEX.test(draft.date) ? draft.date : todayISO(),
       dueDate: DATE_REGEX.test(draft.dueDate) ? draft.dueDate : '',
-      isPaid: draft.isPaid !== false,
+      isPaid,
       odometerKm: Math.round(clampNumber(draft.odometerKm, 0, 5000000)),
+      downPayment,
+      totalInstallments,
+      paidInstallments,
       notes: clampString(draft.notes, 300),
       createdAt: now,
       updatedAt: now,
@@ -887,20 +924,91 @@ export const localFallbackStore = {
       throw new Error('Indique a descrição do gasto.');
     }
 
-    expense.vehicleId = vehicleId;
-    expense.category = VALID_VEHICLE_CATEGORIES.includes(draft.category)
+    const nextCategory = VALID_VEHICLE_CATEGORIES.includes(draft.category)
       ? draft.category
       : expense.category;
+    const isInstallment = nextCategory === 'installment';
+    const nextDownPayment = isInstallment ? clampNumber(draft.downPayment, 0, 100000000) : 0;
+    const nextTotalInstallments = isInstallment
+      ? Math.round(clampNumber(draft.totalInstallments, 0, 600))
+      : 0;
+    const nextPaidInstallments = isInstallment
+      ? Math.round(
+          clampNumber(
+            draft.paidInstallments,
+            0,
+            nextTotalInstallments > 0 ? nextTotalInstallments : 600,
+          ),
+        )
+      : 0;
+
+    expense.vehicleId = vehicleId;
+    expense.category = nextCategory;
     expense.title = title;
     expense.provider = clampString(draft.provider, 80);
     expense.amount = clampNumber(draft.amount, 0.01, 10000000);
     expense.date = DATE_REGEX.test(draft.date) ? draft.date : expense.date;
     expense.dueDate = DATE_REGEX.test(draft.dueDate) ? draft.dueDate : '';
-    expense.isPaid = typeof draft.isPaid === 'boolean' ? draft.isPaid : expense.isPaid;
+    expense.downPayment = nextDownPayment;
+    expense.totalInstallments = nextTotalInstallments;
+    expense.paidInstallments = nextPaidInstallments;
+    expense.isPaid =
+      isInstallment && nextTotalInstallments > 0
+        ? nextPaidInstallments >= nextTotalInstallments
+        : typeof draft.isPaid === 'boolean'
+          ? draft.isPaid
+          : expense.isPaid;
     expense.odometerKm = Math.round(clampNumber(draft.odometerKm, 0, 5000000));
     expense.notes = clampString(draft.notes, 300);
     expense.updatedAt = new Date().toISOString();
 
+    writeLocalStore(store);
+    return { expense };
+  },
+
+  payVehicleExpenseInstallment(
+    token: string,
+    id: string,
+    options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
+  ): { expense: VehicleExpense } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const expense = store.vehicleExpenses.find((ve) => ve.id === id && ve.ownerId === user.id);
+    if (!expense) {
+      throw new Error('Gasto de veículo não encontrado.');
+    }
+    if (expense.category !== 'installment' || expense.totalInstallments <= 0) {
+      throw new Error('Este registo não tem prestações contratadas para abater.');
+    }
+
+    const revert = Boolean(options.revert);
+    const advanceDueDate = Boolean(options.advanceDueDate);
+
+    if (revert) {
+      if (expense.paidInstallments <= 0) {
+        throw new Error('Não existem prestações pagas para desfazer.');
+      }
+      expense.paidInstallments = Math.max(0, expense.paidInstallments - 1);
+      if (advanceDueDate && expense.dueDate && DATE_REGEX.test(expense.dueDate)) {
+        expense.dueDate = addMonthsISO(expense.dueDate, -1);
+      }
+    } else {
+      const remaining = Math.max(0, expense.totalInstallments - expense.paidInstallments);
+      if (remaining <= 0) {
+        throw new Error('Todas as prestações deste veículo já foram liquidadas.');
+      }
+      const count = Math.round(clampNumber(options.count ?? 1, 1, remaining));
+      expense.paidInstallments = Math.min(
+        expense.totalInstallments,
+        expense.paidInstallments + count,
+      );
+      if (advanceDueDate && expense.dueDate && DATE_REGEX.test(expense.dueDate)) {
+        expense.dueDate = addMonthsISO(expense.dueDate, count);
+      }
+    }
+
+    expense.isPaid = expense.paidInstallments >= expense.totalInstallments;
+    expense.updatedAt = new Date().toISOString();
     writeLocalStore(store);
     return { expense };
   },
@@ -916,7 +1024,15 @@ export const localFallbackStore = {
     if (!expense) {
       throw new Error('Gasto de veículo não encontrado.');
     }
-    expense.isPaid = typeof isPaid === 'boolean' ? isPaid : !expense.isPaid;
+    const nextIsPaid = typeof isPaid === 'boolean' ? isPaid : !expense.isPaid;
+    if (expense.category === 'installment' && expense.totalInstallments > 0) {
+      expense.paidInstallments = nextIsPaid
+        ? expense.totalInstallments
+        : Math.max(0, expense.totalInstallments - 1);
+      expense.isPaid = expense.paidInstallments >= expense.totalInstallments;
+    } else {
+      expense.isPaid = nextIsPaid;
+    }
     expense.updatedAt = new Date().toISOString();
     writeLocalStore(store);
     return { expense };

@@ -204,6 +204,9 @@ export interface VehicleExpense {
   dueDate: string; // YYYY-MM-DD or ''
   isPaid: boolean;
   odometerKm: number;
+  downPayment: number;
+  totalInstallments: number;
+  paidInstallments: number;
   notes: string;
   createdAt?: string;
   updatedAt?: string;

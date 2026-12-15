@@ -118,6 +118,9 @@ interface StoredVehicleExpense {
   dueDate: string;
   isPaid: boolean;
   odometerKm: number;
+  downPayment: number;
+  totalInstallments: number;
+  paidInstallments: number;
   notes: string;
   createdAt: string;
   updatedAt: string;
@@ -225,7 +228,20 @@ function readStore(): StoreData {
       obligations: Array.isArray(parsed.obligations) ? parsed.obligations : [],
       payments: Array.isArray(parsed.payments) ? parsed.payments : [],
       vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : [],
-      vehicleExpenses: Array.isArray(parsed.vehicleExpenses) ? parsed.vehicleExpenses : [],
+      vehicleExpenses: Array.isArray(parsed.vehicleExpenses)
+        ? parsed.vehicleExpenses.map((ve) => ({
+            ...ve,
+            downPayment: typeof ve.downPayment === 'number' && Number.isFinite(ve.downPayment) ? ve.downPayment : 0,
+            totalInstallments:
+              typeof ve.totalInstallments === 'number' && Number.isFinite(ve.totalInstallments)
+                ? ve.totalInstallments
+                : 0,
+            paidInstallments:
+              typeof ve.paidInstallments === 'number' && Number.isFinite(ve.paidInstallments)
+                ? ve.paidInstallments
+                : 0,
+          }))
+        : [],
     };
   } catch {
     return {
@@ -1028,6 +1044,24 @@ async function startServer() {
       typeof req.body?.dueDate === 'string' && DATE_REGEX.test(req.body.dueDate)
         ? req.body.dueDate
         : '';
+    const isInstallment = category === 'installment';
+    const downPayment = isInstallment ? clampNumber(req.body?.downPayment, 0, 100000000) : 0;
+    const totalInstallments = isInstallment
+      ? Math.round(clampNumber(req.body?.totalInstallments, 0, 600))
+      : 0;
+    const paidInstallments = isInstallment
+      ? Math.round(
+          clampNumber(
+            req.body?.paidInstallments,
+            0,
+            totalInstallments > 0 ? totalInstallments : 600,
+          ),
+        )
+      : 0;
+    const isPaid =
+      isInstallment && totalInstallments > 0
+        ? paidInstallments >= totalInstallments
+        : req.body?.isPaid !== false;
     const now = new Date().toISOString();
 
     const expense: StoredVehicleExpense = {
@@ -1040,8 +1074,11 @@ async function startServer() {
       amount: clampNumber(req.body?.amount, 0.01, 10000000),
       date,
       dueDate,
-      isPaid: req.body?.isPaid !== false,
+      isPaid,
       odometerKm: Math.round(clampNumber(req.body?.odometerKm, 0, 5000000)),
+      downPayment,
+      totalInstallments,
+      paidInstallments,
       notes: clampString(req.body?.notes, 300),
       createdAt: now,
       updatedAt: now,
@@ -1075,10 +1112,26 @@ async function startServer() {
       return;
     }
 
-    expense.vehicleId = vehicleId;
-    expense.category = VALID_VEHICLE_CATEGORIES.includes(req.body?.category)
+    const nextCategory: VehicleExpenseCategory = VALID_VEHICLE_CATEGORIES.includes(req.body?.category)
       ? (req.body.category as VehicleExpenseCategory)
       : expense.category;
+    const isInstallment = nextCategory === 'installment';
+    const nextDownPayment = isInstallment ? clampNumber(req.body?.downPayment, 0, 100000000) : 0;
+    const nextTotalInstallments = isInstallment
+      ? Math.round(clampNumber(req.body?.totalInstallments, 0, 600))
+      : 0;
+    const nextPaidInstallments = isInstallment
+      ? Math.round(
+          clampNumber(
+            req.body?.paidInstallments,
+            0,
+            nextTotalInstallments > 0 ? nextTotalInstallments : 600,
+          ),
+        )
+      : 0;
+
+    expense.vehicleId = vehicleId;
+    expense.category = nextCategory;
     expense.title = title;
     expense.provider = clampString(req.body?.provider, 80);
     expense.amount = clampNumber(req.body?.amount, 0.01, 10000000);
@@ -1090,7 +1143,15 @@ async function startServer() {
       typeof req.body?.dueDate === 'string' && DATE_REGEX.test(req.body.dueDate)
         ? req.body.dueDate
         : '';
-    expense.isPaid = typeof req.body?.isPaid === 'boolean' ? req.body.isPaid : expense.isPaid;
+    expense.downPayment = nextDownPayment;
+    expense.totalInstallments = nextTotalInstallments;
+    expense.paidInstallments = nextPaidInstallments;
+    expense.isPaid =
+      isInstallment && nextTotalInstallments > 0
+        ? nextPaidInstallments >= nextTotalInstallments
+        : typeof req.body?.isPaid === 'boolean'
+          ? req.body.isPaid
+          : expense.isPaid;
     expense.odometerKm = Math.round(clampNumber(req.body?.odometerKm, 0, 5000000));
     expense.notes = clampString(req.body?.notes, 300);
     expense.updatedAt = new Date().toISOString();
@@ -1098,6 +1159,59 @@ async function startServer() {
     writeStore(store);
     res.json({ expense });
   });
+
+  app.post(
+    '/api/vehicle-expenses/:id/pay-installment',
+    requireAuth,
+    (req: AuthenticatedRequest, res) => {
+      const store = readStore();
+      const userId = req.authUser!.id;
+      const expense = store.vehicleExpenses.find(
+        (ve) => ve.id === req.params.id && ve.ownerId === userId,
+      );
+      if (!expense) {
+        res.status(404).json({ error: 'Gasto de veículo não encontrado.' });
+        return;
+      }
+      if (expense.category !== 'installment' || expense.totalInstallments <= 0) {
+        res.status(400).json({ error: 'Este registo não tem prestações contratadas para abater.' });
+        return;
+      }
+
+      const revert = Boolean(req.body?.revert);
+      const advanceDueDate = Boolean(req.body?.advanceDueDate);
+
+      if (revert) {
+        if (expense.paidInstallments <= 0) {
+          res.status(400).json({ error: 'Não existem prestações pagas para desfazer.' });
+          return;
+        }
+        expense.paidInstallments = Math.max(0, expense.paidInstallments - 1);
+        if (advanceDueDate && expense.dueDate && DATE_REGEX.test(expense.dueDate)) {
+          expense.dueDate = addMonthsISO(expense.dueDate, -1);
+        }
+      } else {
+        const remaining = Math.max(0, expense.totalInstallments - expense.paidInstallments);
+        if (remaining <= 0) {
+          res.status(400).json({ error: 'Todas as prestações deste veículo já foram liquidadas.' });
+          return;
+        }
+        const count = Math.round(clampNumber(req.body?.count ?? 1, 1, remaining));
+        expense.paidInstallments = Math.min(
+          expense.totalInstallments,
+          expense.paidInstallments + count,
+        );
+        if (advanceDueDate && expense.dueDate && DATE_REGEX.test(expense.dueDate)) {
+          expense.dueDate = addMonthsISO(expense.dueDate, count);
+        }
+      }
+
+      expense.isPaid = expense.paidInstallments >= expense.totalInstallments;
+      expense.updatedAt = new Date().toISOString();
+      writeStore(store);
+      res.json({ expense });
+    },
+  );
 
   app.patch('/api/vehicle-expenses/:id/toggle-paid', requireAuth, (req: AuthenticatedRequest, res) => {
     const store = readStore();
@@ -1110,8 +1224,16 @@ async function startServer() {
       return;
     }
 
-    expense.isPaid =
+    const nextIsPaid =
       typeof req.body?.isPaid === 'boolean' ? req.body.isPaid : !expense.isPaid;
+    if (expense.category === 'installment' && expense.totalInstallments > 0) {
+      expense.paidInstallments = nextIsPaid
+        ? expense.totalInstallments
+        : Math.max(0, expense.totalInstallments - 1);
+      expense.isPaid = expense.paidInstallments >= expense.totalInstallments;
+    } else {
+      expense.isPaid = nextIsPaid;
+    }
     expense.updatedAt = new Date().toISOString();
     writeStore(store);
     res.json({ expense });

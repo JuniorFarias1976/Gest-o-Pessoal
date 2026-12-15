@@ -52,6 +52,7 @@ import {
   fetchAuthStatus,
   fetchWorkspace,
   payObligationApi,
+  payVehicleExpenseInstallmentApi,
   saveUserPlanSettings,
   seedSamplesApi,
   toggleVehicleExpensePaidApi,
@@ -527,6 +528,14 @@ export default function App() {
     setVehicleExpenses((prev) => prev.map((ve) => (ve.id === id ? res.expense : ve)));
   };
 
+  const handlePayVehicleExpenseInstallment = async (
+    id: string,
+    options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
+  ) => {
+    const res = await payVehicleExpenseInstallmentApi(token, id, options);
+    setVehicleExpenses((prev) => prev.map((ve) => (ve.id === id ? res.expense : ve)));
+  };
+
   const handleDeleteVehicleExpense = async (id: string) => {
     await deleteVehicleExpenseApi(token, id);
     setVehicleExpenses((prev) => prev.filter((ve) => ve.id !== id));
@@ -896,6 +905,7 @@ export default function App() {
               onCreateExpense={handleCreateVehicleExpense}
               onUpdateExpense={handleUpdateVehicleExpense}
               onToggleExpensePaid={handleToggleVehicleExpensePaid}
+              onPayInstallment={handlePayVehicleExpenseInstallment}
               onDeleteExpense={handleDeleteVehicleExpense}
             />
           )}

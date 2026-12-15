@@ -58,6 +58,9 @@ export interface VehicleExpenseDraftInput {
   dueDate: string;
   isPaid: boolean;
   odometerKm: number;
+  downPayment: number;
+  totalInstallments: number;
+  paidInstallments: number;
   notes: string;
 }
 
@@ -417,6 +420,21 @@ export async function toggleVehicleExpensePaidApi(
   return apiRequest<{ expense: VehicleExpense }>(
     `/api/vehicle-expenses/${encodeURIComponent(id)}/toggle-paid`,
     { method: 'PATCH', body: JSON.stringify(typeof isPaid === 'boolean' ? { isPaid } : {}) },
+    token,
+  );
+}
+
+export async function payVehicleExpenseInstallmentApi(
+  token: string,
+  id: string,
+  options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
+): Promise<{ expense: VehicleExpense }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.payVehicleExpenseInstallment(token, id, options);
+  }
+  return apiRequest<{ expense: VehicleExpense }>(
+    `/api/vehicle-expenses/${encodeURIComponent(id)}/pay-installment`,
+    { method: 'POST', body: JSON.stringify(options) },
     token,
   );
 }
