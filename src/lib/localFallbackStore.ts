@@ -12,11 +12,16 @@ import {
   type PayoffStrategy,
   type UserPlanSettings,
   type UserRole,
+  type Vehicle,
+  type VehicleExpense,
+  type VehicleExpenseCategory,
 } from '../types/finance';
 import type {
   AuthSessionResponse,
   AuthStatusResponse,
   ObligationDraftInput,
+  VehicleDraftInput,
+  VehicleExpenseDraftInput,
   WorkspaceResponse,
 } from './apiClient';
 
@@ -40,6 +45,8 @@ interface LocalStoreData {
   settingsByUser: Record<string, UserPlanSettings>;
   obligations: Obligation[];
   payments: PaymentRecord[];
+  vehicles: Vehicle[];
+  vehicleExpenses: VehicleExpense[];
 }
 
 const STORAGE_KEY = 'gp_standalone_store_v1';
@@ -52,6 +59,16 @@ const VALID_STATUSES: ObligationStatus[] = ['active', 'paid_off', 'paused'];
 const VALID_STRATEGIES: PayoffStrategy[] = ['avalanche', 'snowball', 'due_date'];
 const VALID_CURRENCIES: CurrencyCode[] = ['EUR', 'BRL', 'USD'];
 const VALID_THEMES: EnvironmentTheme[] = ['classic', 'executive'];
+const VALID_VEHICLE_CATEGORIES: VehicleExpenseCategory[] = [
+  'iuc',
+  'inspection',
+  'insurance',
+  'installment',
+  'workshop',
+  'fuel',
+  'tolls',
+  'other',
+];
 
 // Session tokens stay strictly in memory so every startup shows the LoginScreen first
 const activeTokens = new Map<string, { userId: string; tokenVersion: number; expiresAt: number }>();
@@ -138,6 +155,8 @@ function readLocalStore(): LocalStoreData {
         settingsByUser: {},
         obligations: [],
         payments: [],
+        vehicles: [],
+        vehicleExpenses: [],
       };
       writeLocalStore(initial);
       return initial;
@@ -155,6 +174,8 @@ function readLocalStore(): LocalStoreData {
       settingsByUser: parsed.settingsByUser ?? {},
       obligations: Array.isArray(parsed.obligations) ? parsed.obligations : [],
       payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+      vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : [],
+      vehicleExpenses: Array.isArray(parsed.vehicleExpenses) ? parsed.vehicleExpenses : [],
     };
   } catch {
     return {
@@ -163,6 +184,8 @@ function readLocalStore(): LocalStoreData {
       settingsByUser: {},
       obligations: [],
       payments: [],
+      vehicles: [],
+      vehicleExpenses: [],
     };
   }
 }
@@ -390,6 +413,12 @@ export const localFallbackStore = {
     const payments = store.payments
       .filter((p) => p.ownerId === user.id)
       .sort((a, b) => b.paidDate.localeCompare(a.paidDate));
+    const vehicles = store.vehicles
+      .filter((v) => v.ownerId === user.id)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const vehicleExpenses = store.vehicleExpenses
+      .filter((ve) => ve.ownerId === user.id)
+      .sort((a, b) => b.date.localeCompare(a.date));
 
     return {
       user: toPublicAccount(user),
@@ -397,6 +426,8 @@ export const localFallbackStore = {
       settings,
       obligations,
       payments,
+      vehicles,
+      vehicleExpenses,
     };
   },
 
@@ -735,6 +766,176 @@ export const localFallbackStore = {
     return { ok: true };
   },
 
+  createVehicle(token: string, draft: VehicleDraftInput): { vehicle: Vehicle } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const name = clampString(draft.name, 80);
+    if (!name) {
+      throw new Error('Indique a marca/modelo do veículo.');
+    }
+    const rawYear = Number(draft.year);
+    const year = Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? Math.round(rawYear) : 0;
+    const now = new Date().toISOString();
+
+    const vehicle: Vehicle = {
+      id: makeId('veh'),
+      ownerId: user.id,
+      name,
+      plate: clampString(draft.plate, 20).toUpperCase(),
+      year,
+      notes: clampString(draft.notes, 300),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.vehicles.push(vehicle);
+    writeLocalStore(store);
+    return { vehicle };
+  },
+
+  updateVehicle(token: string, id: string, draft: VehicleDraftInput): { vehicle: Vehicle } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const vehicle = store.vehicles.find((v) => v.id === id && v.ownerId === user.id);
+    if (!vehicle) {
+      throw new Error('Veículo não encontrado.');
+    }
+    const name = clampString(draft.name, 80);
+    if (!name) {
+      throw new Error('Indique a marca/modelo do veículo.');
+    }
+    const rawYear = Number(draft.year);
+    vehicle.name = name;
+    vehicle.plate = clampString(draft.plate, 20).toUpperCase();
+    vehicle.year = Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? Math.round(rawYear) : 0;
+    vehicle.notes = clampString(draft.notes, 300);
+    vehicle.updatedAt = new Date().toISOString();
+
+    writeLocalStore(store);
+    return { vehicle };
+  },
+
+  deleteVehicle(token: string, id: string): { ok: boolean } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const prevLen = store.vehicles.length;
+    store.vehicles = store.vehicles.filter((v) => !(v.id === id && v.ownerId === user.id));
+    if (store.vehicles.length === prevLen) {
+      throw new Error('Veículo não encontrado.');
+    }
+    store.vehicleExpenses = store.vehicleExpenses.filter(
+      (ve) => !(ve.vehicleId === id && ve.ownerId === user.id),
+    );
+    writeLocalStore(store);
+    return { ok: true };
+  },
+
+  createVehicleExpense(
+    token: string,
+    draft: VehicleExpenseDraftInput,
+  ): { expense: VehicleExpense } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const vehicleId = clampString(draft.vehicleId, 64);
+    if (!store.vehicles.some((v) => v.id === vehicleId && v.ownerId === user.id)) {
+      throw new Error('Veículo não encontrado.');
+    }
+    const title = clampString(draft.title, 100);
+    if (!title) {
+      throw new Error('Indique a descrição do gasto.');
+    }
+    const now = new Date().toISOString();
+    const expense: VehicleExpense = {
+      id: makeId('vexp'),
+      ownerId: user.id,
+      vehicleId,
+      category: VALID_VEHICLE_CATEGORIES.includes(draft.category) ? draft.category : 'other',
+      title,
+      provider: clampString(draft.provider, 80),
+      amount: clampNumber(draft.amount, 0.01, 10000000),
+      date: DATE_REGEX.test(draft.date) ? draft.date : todayISO(),
+      dueDate: DATE_REGEX.test(draft.dueDate) ? draft.dueDate : '',
+      isPaid: draft.isPaid !== false,
+      odometerKm: Math.round(clampNumber(draft.odometerKm, 0, 5000000)),
+      notes: clampString(draft.notes, 300),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.vehicleExpenses.push(expense);
+    writeLocalStore(store);
+    return { expense };
+  },
+
+  updateVehicleExpense(
+    token: string,
+    id: string,
+    draft: VehicleExpenseDraftInput,
+  ): { expense: VehicleExpense } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const expense = store.vehicleExpenses.find((ve) => ve.id === id && ve.ownerId === user.id);
+    if (!expense) {
+      throw new Error('Gasto de veículo não encontrado.');
+    }
+    const vehicleId = clampString(draft.vehicleId, 64) || expense.vehicleId;
+    if (!store.vehicles.some((v) => v.id === vehicleId && v.ownerId === user.id)) {
+      throw new Error('Veículo selecionado não encontrado.');
+    }
+    const title = clampString(draft.title, 100);
+    if (!title) {
+      throw new Error('Indique a descrição do gasto.');
+    }
+
+    expense.vehicleId = vehicleId;
+    expense.category = VALID_VEHICLE_CATEGORIES.includes(draft.category)
+      ? draft.category
+      : expense.category;
+    expense.title = title;
+    expense.provider = clampString(draft.provider, 80);
+    expense.amount = clampNumber(draft.amount, 0.01, 10000000);
+    expense.date = DATE_REGEX.test(draft.date) ? draft.date : expense.date;
+    expense.dueDate = DATE_REGEX.test(draft.dueDate) ? draft.dueDate : '';
+    expense.isPaid = typeof draft.isPaid === 'boolean' ? draft.isPaid : expense.isPaid;
+    expense.odometerKm = Math.round(clampNumber(draft.odometerKm, 0, 5000000));
+    expense.notes = clampString(draft.notes, 300);
+    expense.updatedAt = new Date().toISOString();
+
+    writeLocalStore(store);
+    return { expense };
+  },
+
+  toggleVehicleExpensePaid(
+    token: string,
+    id: string,
+    isPaid?: boolean,
+  ): { expense: VehicleExpense } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const expense = store.vehicleExpenses.find((ve) => ve.id === id && ve.ownerId === user.id);
+    if (!expense) {
+      throw new Error('Gasto de veículo não encontrado.');
+    }
+    expense.isPaid = typeof isPaid === 'boolean' ? isPaid : !expense.isPaid;
+    expense.updatedAt = new Date().toISOString();
+    writeLocalStore(store);
+    return { expense };
+  },
+
+  deleteVehicleExpense(token: string, id: string): { ok: boolean } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const prevLen = store.vehicleExpenses.length;
+    store.vehicleExpenses = store.vehicleExpenses.filter(
+      (ve) => !(ve.id === id && ve.ownerId === user.id),
+    );
+    if (store.vehicleExpenses.length === prevLen) {
+      throw new Error('Gasto de veículo não encontrado.');
+    }
+    writeLocalStore(store);
+    return { ok: true };
+  },
+
   getAdminUsers(token: string): { users: AuthUser[] } {
     const store = readLocalStore();
     const caller = requireAuth(store, token);
@@ -894,6 +1095,8 @@ export const localFallbackStore = {
     store.accounts = store.accounts.filter((a) => a.id !== target.id);
     store.obligations = store.obligations.filter((o) => o.ownerId !== target.id);
     store.payments = store.payments.filter((p) => p.ownerId !== target.id);
+    store.vehicles = store.vehicles.filter((v) => v.ownerId !== target.id);
+    store.vehicleExpenses = store.vehicleExpenses.filter((ve) => ve.ownerId !== target.id);
     delete store.settingsByUser[target.id];
     writeLocalStore(store);
     return { ok: true };

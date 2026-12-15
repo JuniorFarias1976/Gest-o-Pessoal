@@ -10,6 +10,9 @@ import type {
   PayoffStrategy,
   UserPlanSettings,
   UserRole,
+  Vehicle,
+  VehicleExpense,
+  VehicleExpenseCategory,
 } from '../types/finance';
 
 import { localFallbackStore } from './localFallbackStore';
@@ -34,6 +37,28 @@ export interface WorkspaceResponse {
   settings: UserPlanSettings;
   obligations: Obligation[];
   payments: PaymentRecord[];
+  vehicles: Vehicle[];
+  vehicleExpenses: VehicleExpense[];
+}
+
+export interface VehicleDraftInput {
+  name: string;
+  plate: string;
+  year: number;
+  notes: string;
+}
+
+export interface VehicleExpenseDraftInput {
+  vehicleId: string;
+  category: VehicleExpenseCategory;
+  title: string;
+  provider: string;
+  amount: number;
+  date: string;
+  dueDate: string;
+  isPaid: boolean;
+  odometerKm: number;
+  notes: string;
 }
 
 export interface ObligationDraftInput {
@@ -306,6 +331,102 @@ export async function deletePaymentApi(token: string, id: string): Promise<{ ok:
   }
   return apiRequest<{ ok: boolean }>(
     `/api/payments/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    token,
+  );
+}
+
+// --- VEHICLE API ---
+export async function createVehicleApi(
+  token: string,
+  draft: VehicleDraftInput,
+): Promise<{ vehicle: Vehicle }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.createVehicle(token, draft);
+  }
+  return apiRequest<{ vehicle: Vehicle }>(
+    '/api/vehicles',
+    { method: 'POST', body: JSON.stringify(draft) },
+    token,
+  );
+}
+
+export async function updateVehicleApi(
+  token: string,
+  id: string,
+  draft: VehicleDraftInput,
+): Promise<{ vehicle: Vehicle }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.updateVehicle(token, id, draft);
+  }
+  return apiRequest<{ vehicle: Vehicle }>(
+    `/api/vehicles/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: JSON.stringify(draft) },
+    token,
+  );
+}
+
+export async function deleteVehicleApi(token: string, id: string): Promise<{ ok: boolean }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.deleteVehicle(token, id);
+  }
+  return apiRequest<{ ok: boolean }>(
+    `/api/vehicles/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+    token,
+  );
+}
+
+export async function createVehicleExpenseApi(
+  token: string,
+  draft: VehicleExpenseDraftInput,
+): Promise<{ expense: VehicleExpense }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.createVehicleExpense(token, draft);
+  }
+  return apiRequest<{ expense: VehicleExpense }>(
+    '/api/vehicle-expenses',
+    { method: 'POST', body: JSON.stringify(draft) },
+    token,
+  );
+}
+
+export async function updateVehicleExpenseApi(
+  token: string,
+  id: string,
+  draft: VehicleExpenseDraftInput,
+): Promise<{ expense: VehicleExpense }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.updateVehicleExpense(token, id, draft);
+  }
+  return apiRequest<{ expense: VehicleExpense }>(
+    `/api/vehicle-expenses/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: JSON.stringify(draft) },
+    token,
+  );
+}
+
+export async function toggleVehicleExpensePaidApi(
+  token: string,
+  id: string,
+  isPaid?: boolean,
+): Promise<{ expense: VehicleExpense }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.toggleVehicleExpensePaid(token, id, isPaid);
+  }
+  return apiRequest<{ expense: VehicleExpense }>(
+    `/api/vehicle-expenses/${encodeURIComponent(id)}/toggle-paid`,
+    { method: 'PATCH', body: JSON.stringify(typeof isPaid === 'boolean' ? { isPaid } : {}) },
+    token,
+  );
+}
+
+export async function deleteVehicleExpenseApi(token: string, id: string): Promise<{ ok: boolean }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.deleteVehicleExpense(token, id);
+  }
+  return apiRequest<{ ok: boolean }>(
+    `/api/vehicle-expenses/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
     token,
   );

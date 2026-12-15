@@ -85,12 +85,52 @@ interface StoredPayment {
   createdAt: string;
 }
 
+type VehicleExpenseCategory =
+  | 'iuc'
+  | 'inspection'
+  | 'insurance'
+  | 'installment'
+  | 'workshop'
+  | 'fuel'
+  | 'tolls'
+  | 'other';
+
+interface StoredVehicle {
+  id: string;
+  ownerId: string;
+  name: string;
+  plate: string;
+  year: number;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface StoredVehicleExpense {
+  id: string;
+  ownerId: string;
+  vehicleId: string;
+  category: VehicleExpenseCategory;
+  title: string;
+  provider: string;
+  amount: number;
+  date: string;
+  dueDate: string;
+  isPaid: boolean;
+  odometerKm: number;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface StoreData {
   appConfig: StoredAppConfig;
   accounts: StoredAccount[];
   settingsByUser: Record<string, StoredUserSettings>;
   obligations: StoredObligation[];
   payments: StoredPayment[];
+  vehicles: StoredVehicle[];
+  vehicleExpenses: StoredVehicleExpense[];
 }
 
 interface AuthenticatedRequest extends Request {
@@ -109,6 +149,16 @@ const VALID_STATUSES: ObligationStatus[] = ['active', 'paid_off', 'paused'];
 const VALID_STRATEGIES: PayoffStrategy[] = ['avalanche', 'snowball', 'due_date'];
 const VALID_CURRENCIES: CurrencyCode[] = ['EUR', 'BRL', 'USD'];
 const VALID_THEMES: EnvironmentTheme[] = ['classic', 'executive'];
+const VALID_VEHICLE_CATEGORIES: VehicleExpenseCategory[] = [
+  'iuc',
+  'inspection',
+  'insurance',
+  'installment',
+  'workshop',
+  'fuel',
+  'tolls',
+  'other',
+];
 const DATE_REGEX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{2,40}$/;
 
@@ -153,6 +203,8 @@ function readStore(): StoreData {
       settingsByUser: {},
       obligations: [],
       payments: [],
+      vehicles: [],
+      vehicleExpenses: [],
     };
     writeStore(initial);
     return initial;
@@ -172,6 +224,8 @@ function readStore(): StoreData {
       settingsByUser: parsed.settingsByUser ?? {},
       obligations: Array.isArray(parsed.obligations) ? parsed.obligations : [],
       payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+      vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : [],
+      vehicleExpenses: Array.isArray(parsed.vehicleExpenses) ? parsed.vehicleExpenses : [],
     };
   } catch {
     return {
@@ -180,6 +234,8 @@ function readStore(): StoreData {
       settingsByUser: {},
       obligations: [],
       payments: [],
+      vehicles: [],
+      vehicleExpenses: [],
     };
   }
 }
@@ -471,6 +527,12 @@ async function startServer() {
     const payments = store.payments
       .filter((p) => p.ownerId === userId)
       .sort((a, b) => b.paidDate.localeCompare(a.paidDate));
+    const vehicles = store.vehicles
+      .filter((v) => v.ownerId === userId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const vehicleExpenses = store.vehicleExpenses
+      .filter((ve) => ve.ownerId === userId)
+      .sort((a, b) => b.date.localeCompare(a.date));
 
     res.json({
       user: toPublicAccount(req.authUser!),
@@ -478,6 +540,8 @@ async function startServer() {
       settings,
       obligations,
       payments,
+      vehicles,
+      vehicleExpenses,
     });
   });
 
@@ -862,6 +926,212 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // --- VEHICLE ROUTES ---
+  app.post('/api/vehicles', requireAuth, (req: AuthenticatedRequest, res) => {
+    const store = readStore();
+    const userId = req.authUser!.id;
+    const name = clampString(req.body?.name, 80);
+    if (!name) {
+      res.status(400).json({ error: 'Indique a marca/modelo do veículo.' });
+      return;
+    }
+
+    const plate = clampString(req.body?.plate, 20).toUpperCase();
+    const rawYear = Number(req.body?.year);
+    const year = Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? Math.round(rawYear) : 0;
+    const now = new Date().toISOString();
+
+    const vehicle: StoredVehicle = {
+      id: `veh_${crypto.randomUUID().replace(/-/g, '')}`,
+      ownerId: userId,
+      name,
+      plate,
+      year,
+      notes: clampString(req.body?.notes, 300),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.vehicles.push(vehicle);
+    writeStore(store);
+    res.status(201).json({ vehicle });
+  });
+
+  app.put('/api/vehicles/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const store = readStore();
+    const userId = req.authUser!.id;
+    const vehicle = store.vehicles.find((v) => v.id === req.params.id && v.ownerId === userId);
+    if (!vehicle) {
+      res.status(404).json({ error: 'Veículo não encontrado.' });
+      return;
+    }
+
+    const name = clampString(req.body?.name, 80);
+    if (!name) {
+      res.status(400).json({ error: 'Indique a marca/modelo do veículo.' });
+      return;
+    }
+
+    const rawYear = Number(req.body?.year);
+    vehicle.name = name;
+    vehicle.plate = clampString(req.body?.plate, 20).toUpperCase();
+    vehicle.year = Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? Math.round(rawYear) : 0;
+    vehicle.notes = clampString(req.body?.notes, 300);
+    vehicle.updatedAt = new Date().toISOString();
+
+    writeStore(store);
+    res.json({ vehicle });
+  });
+
+  app.delete('/api/vehicles/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const store = readStore();
+    const userId = req.authUser!.id;
+    const prevLen = store.vehicles.length;
+    store.vehicles = store.vehicles.filter(
+      (v) => !(v.id === req.params.id && v.ownerId === userId),
+    );
+    if (store.vehicles.length === prevLen) {
+      res.status(404).json({ error: 'Veículo não encontrado.' });
+      return;
+    }
+    store.vehicleExpenses = store.vehicleExpenses.filter(
+      (ve) => !(ve.vehicleId === req.params.id && ve.ownerId === userId),
+    );
+    writeStore(store);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/vehicle-expenses', requireAuth, (req: AuthenticatedRequest, res) => {
+    const store = readStore();
+    const userId = req.authUser!.id;
+    const vehicleId = clampString(req.body?.vehicleId, 64);
+    const vehicleExists = store.vehicles.some((v) => v.id === vehicleId && v.ownerId === userId);
+    if (!vehicleExists) {
+      res.status(404).json({ error: 'Veículo não encontrado.' });
+      return;
+    }
+
+    const title = clampString(req.body?.title, 100);
+    if (!title) {
+      res.status(400).json({ error: 'Indique a descrição do gasto.' });
+      return;
+    }
+
+    const category: VehicleExpenseCategory = VALID_VEHICLE_CATEGORIES.includes(req.body?.category)
+      ? (req.body.category as VehicleExpenseCategory)
+      : 'other';
+    const date =
+      typeof req.body?.date === 'string' && DATE_REGEX.test(req.body.date)
+        ? req.body.date
+        : todayISO();
+    const dueDate =
+      typeof req.body?.dueDate === 'string' && DATE_REGEX.test(req.body.dueDate)
+        ? req.body.dueDate
+        : '';
+    const now = new Date().toISOString();
+
+    const expense: StoredVehicleExpense = {
+      id: `vexp_${crypto.randomUUID().replace(/-/g, '')}`,
+      ownerId: userId,
+      vehicleId,
+      category,
+      title,
+      provider: clampString(req.body?.provider, 80),
+      amount: clampNumber(req.body?.amount, 0.01, 10000000),
+      date,
+      dueDate,
+      isPaid: req.body?.isPaid !== false,
+      odometerKm: Math.round(clampNumber(req.body?.odometerKm, 0, 5000000)),
+      notes: clampString(req.body?.notes, 300),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.vehicleExpenses.push(expense);
+    writeStore(store);
+    res.status(201).json({ expense });
+  });
+
+  app.put('/api/vehicle-expenses/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const store = readStore();
+    const userId = req.authUser!.id;
+    const expense = store.vehicleExpenses.find(
+      (ve) => ve.id === req.params.id && ve.ownerId === userId,
+    );
+    if (!expense) {
+      res.status(404).json({ error: 'Gasto de veículo não encontrado.' });
+      return;
+    }
+
+    const vehicleId = clampString(req.body?.vehicleId, 64) || expense.vehicleId;
+    if (!store.vehicles.some((v) => v.id === vehicleId && v.ownerId === userId)) {
+      res.status(404).json({ error: 'Veículo selecionado não encontrado.' });
+      return;
+    }
+
+    const title = clampString(req.body?.title, 100);
+    if (!title) {
+      res.status(400).json({ error: 'Indique a descrição do gasto.' });
+      return;
+    }
+
+    expense.vehicleId = vehicleId;
+    expense.category = VALID_VEHICLE_CATEGORIES.includes(req.body?.category)
+      ? (req.body.category as VehicleExpenseCategory)
+      : expense.category;
+    expense.title = title;
+    expense.provider = clampString(req.body?.provider, 80);
+    expense.amount = clampNumber(req.body?.amount, 0.01, 10000000);
+    expense.date =
+      typeof req.body?.date === 'string' && DATE_REGEX.test(req.body.date)
+        ? req.body.date
+        : expense.date;
+    expense.dueDate =
+      typeof req.body?.dueDate === 'string' && DATE_REGEX.test(req.body.dueDate)
+        ? req.body.dueDate
+        : '';
+    expense.isPaid = typeof req.body?.isPaid === 'boolean' ? req.body.isPaid : expense.isPaid;
+    expense.odometerKm = Math.round(clampNumber(req.body?.odometerKm, 0, 5000000));
+    expense.notes = clampString(req.body?.notes, 300);
+    expense.updatedAt = new Date().toISOString();
+
+    writeStore(store);
+    res.json({ expense });
+  });
+
+  app.patch('/api/vehicle-expenses/:id/toggle-paid', requireAuth, (req: AuthenticatedRequest, res) => {
+    const store = readStore();
+    const userId = req.authUser!.id;
+    const expense = store.vehicleExpenses.find(
+      (ve) => ve.id === req.params.id && ve.ownerId === userId,
+    );
+    if (!expense) {
+      res.status(404).json({ error: 'Gasto de veículo não encontrado.' });
+      return;
+    }
+
+    expense.isPaid =
+      typeof req.body?.isPaid === 'boolean' ? req.body.isPaid : !expense.isPaid;
+    expense.updatedAt = new Date().toISOString();
+    writeStore(store);
+    res.json({ expense });
+  });
+
+  app.delete('/api/vehicle-expenses/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+    const store = readStore();
+    const userId = req.authUser!.id;
+    const prevLen = store.vehicleExpenses.length;
+    store.vehicleExpenses = store.vehicleExpenses.filter(
+      (ve) => !(ve.id === req.params.id && ve.ownerId === userId),
+    );
+    if (store.vehicleExpenses.length === prevLen) {
+      res.status(404).json({ error: 'Gasto de veículo não encontrado.' });
+      return;
+    }
+    writeStore(store);
+    res.json({ ok: true });
+  });
+
   // --- ADMIN ROUTES ---
   app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
     const store = readStore();
@@ -1007,6 +1277,8 @@ async function startServer() {
     store.accounts = store.accounts.filter((a) => a.id !== target.id);
     store.obligations = store.obligations.filter((o) => o.ownerId !== target.id);
     store.payments = store.payments.filter((p) => p.ownerId !== target.id);
+    store.vehicles = store.vehicles.filter((v) => v.ownerId !== target.id);
+    store.vehicleExpenses = store.vehicleExpenses.filter((ve) => ve.ownerId !== target.id);
     delete store.settingsByUser[target.id];
     writeStore(store);
 

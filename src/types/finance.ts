@@ -170,3 +170,55 @@ export const STRATEGY_META: Record<
     detail: 'Garante zero atrasos em contas essenciais como ginásio, telecomunicações e faturas.',
   },
 };
+
+export type VehicleExpenseCategory =
+  | 'iuc'
+  | 'inspection'
+  | 'insurance'
+  | 'installment'
+  | 'workshop'
+  | 'fuel'
+  | 'tolls'
+  | 'other';
+
+export interface Vehicle {
+  id: string;
+  ownerId: string;
+  name: string;
+  plate: string;
+  year: number;
+  notes: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface VehicleExpense {
+  id: string;
+  ownerId: string;
+  vehicleId: string;
+  category: VehicleExpenseCategory;
+  title: string;
+  provider: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD or ''
+  isPaid: boolean;
+  odometerKm: number;
+  notes: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export const VEHICLE_CATEGORY_META: Record<
+  VehicleExpenseCategory,
+  { label: string; shortLabel: string }
+> = {
+  iuc: { label: 'IUC (Imposto de Circulação)', shortLabel: 'IUC' },
+  inspection: { label: 'Inspeção Periódica', shortLabel: 'Inspeção' },
+  insurance: { label: 'Seguros Automóveis', shortLabel: 'Seguros' },
+  installment: { label: 'Prestações da Compra', shortLabel: 'Prestações' },
+  workshop: { label: 'Oficinas e Manutenção', shortLabel: 'Oficinas' },
+  fuel: { label: 'Combustíveis', shortLabel: 'Combustíveis' },
+  tolls: { label: 'Portagens / Via Verde', shortLabel: 'Portagens' },
+  other: { label: 'Outros Gastos', shortLabel: 'Outros' },
+};

@@ -3,6 +3,7 @@ import {
   BellRing,
   Building2,
   CalendarClock,
+  Car,
   CheckCircle2,
   CreditCard,
   Dumbbell,
@@ -35,25 +36,35 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PaymentModal } from './components/PaymentModal';
 import { PaymentPlanView } from './components/PaymentPlanView';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { VehiclesView } from './components/VehiclesView';
 import {
   changeOwnPassword,
   createAdminUserApi,
   createObligationApi,
+  createVehicleApi,
+  createVehicleExpenseApi,
   deleteAdminUserApi,
   deleteObligationApi,
   deletePaymentApi,
+  deleteVehicleApi,
+  deleteVehicleExpenseApi,
   fetchAdminUsersApi,
   fetchAuthStatus,
   fetchWorkspace,
   payObligationApi,
   saveUserPlanSettings,
   seedSamplesApi,
+  toggleVehicleExpensePaidApi,
   updateAdminCredentialsApi,
   updateAdminUserApi,
   updateAppConfigApi,
   updateObligationApi,
+  updateVehicleApi,
+  updateVehicleExpenseApi,
   type AuthSessionResponse,
   type ObligationDraftInput,
+  type VehicleDraftInput,
+  type VehicleExpenseDraftInput,
 } from './lib/apiClient';
 import {
   computePaymentPlan,
@@ -75,14 +86,17 @@ import {
   type PayoffStrategy,
   type UserPlanSettings,
   type UserRole,
+  type Vehicle,
+  type VehicleExpense,
 } from './types/finance';
 
-type NavTab = 'overview' | 'alerts' | 'plan' | 'history' | 'admin';
+type NavTab = 'overview' | 'alerts' | 'plan' | 'vehicles' | 'history' | 'admin';
 
 const BASE_NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Painel Geral', icon: LayoutDashboard },
   { id: 'alerts', label: 'Alertas de Vencimento', icon: BellRing },
   { id: 'plan', label: 'Plano de Pagamentos', icon: CalendarClock },
+  { id: 'vehicles', label: 'Veículos', icon: Car },
   { id: 'history', label: 'Histórico', icon: History },
 ];
 
@@ -113,6 +127,8 @@ export default function App() {
   const [settings, setSettings] = useState<UserPlanSettings | null>(null);
   const [obligations, setObligations] = useState<Obligation[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [vehicleExpenses, setVehicleExpenses] = useState<VehicleExpense[]>([]);
   const [adminUsers, setAdminUsers] = useState<AuthUser[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
 
@@ -186,6 +202,8 @@ export default function App() {
       setSettings(data.settings);
       setObligations(data.obligations);
       setPayments(data.payments);
+      setVehicles(data.vehicles ?? []);
+      setVehicleExpenses(data.vehicleExpenses ?? []);
       if (data.user.role === 'admin') {
         const usersRes = await fetchAdminUsersApi(activeToken);
         setAdminUsers(usersRes.users);
@@ -212,6 +230,8 @@ export default function App() {
     setSettings(null);
     setObligations([]);
     setPayments([]);
+    setVehicles([]);
+    setVehicleExpenses([]);
     setAdminUsers([]);
     setActiveTab('overview');
     void refreshAuthStatus();
@@ -467,6 +487,49 @@ export default function App() {
     } finally {
       setSeeding(false);
     }
+  };
+
+  // Vehicle Handlers
+  const handleCreateVehicle = async (draft: VehicleDraftInput) => {
+    const res = await createVehicleApi(token, draft);
+    setVehicles((prev) => [...prev, res.vehicle].sort((a, b) => a.name.localeCompare(b.name)));
+  };
+
+  const handleUpdateVehicle = async (id: string, draft: VehicleDraftInput) => {
+    const res = await updateVehicleApi(token, id, draft);
+    setVehicles((prev) =>
+      prev.map((v) => (v.id === id ? res.vehicle : v)).sort((a, b) => a.name.localeCompare(b.name)),
+    );
+  };
+
+  const handleDeleteVehicle = async (id: string) => {
+    await deleteVehicleApi(token, id);
+    setVehicles((prev) => prev.filter((v) => v.id !== id));
+    setVehicleExpenses((prev) => prev.filter((ve) => ve.vehicleId !== id));
+  };
+
+  const handleCreateVehicleExpense = async (draft: VehicleExpenseDraftInput) => {
+    const res = await createVehicleExpenseApi(token, draft);
+    setVehicleExpenses((prev) =>
+      [res.expense, ...prev].sort((a, b) => b.date.localeCompare(a.date)),
+    );
+  };
+
+  const handleUpdateVehicleExpense = async (id: string, draft: VehicleExpenseDraftInput) => {
+    const res = await updateVehicleExpenseApi(token, id, draft);
+    setVehicleExpenses((prev) =>
+      prev.map((ve) => (ve.id === id ? res.expense : ve)).sort((a, b) => b.date.localeCompare(a.date)),
+    );
+  };
+
+  const handleToggleVehicleExpensePaid = async (id: string, isPaid: boolean) => {
+    const res = await toggleVehicleExpensePaidApi(token, id, isPaid);
+    setVehicleExpenses((prev) => prev.map((ve) => (ve.id === id ? res.expense : ve)));
+  };
+
+  const handleDeleteVehicleExpense = async (id: string) => {
+    await deleteVehicleExpenseApi(token, id);
+    setVehicleExpenses((prev) => prev.filter((ve) => ve.id !== id));
   };
 
   // Admin Handlers
@@ -818,6 +881,22 @@ export default function App() {
               settings={effectiveSettings}
               onSaveSettings={handleSavePlanSettings}
               onPayClick={(ob) => setPayingObligation(ob)}
+            />
+          )}
+
+          {activeTab === 'vehicles' && (
+            <VehiclesView
+              vehicles={vehicles}
+              expenses={vehicleExpenses}
+              currency={currency}
+              loading={dataLoading}
+              onCreateVehicle={handleCreateVehicle}
+              onUpdateVehicle={handleUpdateVehicle}
+              onDeleteVehicle={handleDeleteVehicle}
+              onCreateExpense={handleCreateVehicleExpense}
+              onUpdateExpense={handleUpdateVehicleExpense}
+              onToggleExpensePaid={handleToggleVehicleExpensePaid}
+              onDeleteExpense={handleDeleteVehicleExpense}
             />
           )}
 
