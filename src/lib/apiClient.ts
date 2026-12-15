@@ -41,6 +41,25 @@ export interface WorkspaceResponse {
   vehicleExpenses: VehicleExpense[];
 }
 
+export interface WorkspaceRestorePayload {
+  settings?: Partial<UserPlanSettings>;
+  obligations?: Partial<Obligation>[];
+  payments?: Partial<PaymentRecord>[];
+  vehicles?: Partial<Vehicle>[];
+  vehicleExpenses?: Partial<VehicleExpense>[];
+  overwriteSettings?: boolean;
+}
+
+export interface WorkspaceRestoreResponse {
+  restored: {
+    obligations: number;
+    payments: number;
+    vehicles: number;
+    vehicleExpenses: number;
+  };
+  workspace: WorkspaceResponse;
+}
+
 export interface VehicleDraftInput {
   name: string;
   plate: string;
@@ -227,6 +246,20 @@ export async function fetchWorkspace(token: string): Promise<WorkspaceResponse> 
     return localFallbackStore.getWorkspace(token);
   }
   return apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' }, token);
+}
+
+export async function restoreWorkspaceApi(
+  token: string,
+  payload: WorkspaceRestorePayload,
+): Promise<WorkspaceRestoreResponse> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.restoreWorkspace(token, payload);
+  }
+  return apiRequest<WorkspaceRestoreResponse>(
+    '/api/workspace/restore',
+    { method: 'POST', body: JSON.stringify(payload) },
+    token,
+  );
 }
 
 export async function changeOwnPassword(

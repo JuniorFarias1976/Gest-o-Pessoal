@@ -52,8 +52,16 @@ service cloud.firestore {
       return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
+    function isValidOptionalDateString(val) {
+      return val is string && (val == '' || isValidDateString(val));
+    }
+
     function isValidCategory(cat) {
       return cat in ['cards', 'gym', 'telecom', 'financing', 'other'];
+    }
+
+    function isValidVehicleCategory(cat) {
+      return cat in ['iuc', 'inspection', 'insurance', 'installment', 'workshop', 'fuel', 'tolls', 'other'];
     }
 
     function isValidKind(kind) {
@@ -267,6 +275,73 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidVehicle(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'name', 'plate', 'year', 'notes', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'name', 'plate', 'year', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string &&
+      data.name.size() >= 1 &&
+      data.name.size() <= 80 &&
+      data.plate is string &&
+      data.plate.size() <= 20 &&
+      data.year is number &&
+      (data.year == 0 || (data.year >= 1950 && data.year <= 2100)) &&
+      data.notes is string &&
+      data.notes.size() <= 300 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidVehicleExpense(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'vehicleId', 'category', 'title', 'provider', 'amount',
+        'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
+        'totalInstallments', 'paidInstallments', 'notes', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'vehicleId', 'category', 'title', 'provider', 'amount',
+        'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
+        'totalInstallments', 'paidInstallments', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.vehicleId) &&
+      isValidVehicleCategory(data.category) &&
+      data.title is string &&
+      data.title.size() >= 1 &&
+      data.title.size() <= 100 &&
+      data.provider is string &&
+      data.provider.size() <= 80 &&
+      data.amount is number &&
+      data.amount > 0 &&
+      data.amount <= 10000000 &&
+      isValidDateString(data.date) &&
+      isValidOptionalDateString(data.dueDate) &&
+      data.isPaid is bool &&
+      data.odometerKm is number &&
+      data.odometerKm >= 0 &&
+      data.odometerKm <= 5000000 &&
+      data.downPayment is number &&
+      data.downPayment >= 0 &&
+      data.downPayment <= 100000000 &&
+      data.totalInstallments is number &&
+      data.totalInstallments >= 0 &&
+      data.totalInstallments <= 600 &&
+      data.paidInstallments is number &&
+      data.paidInstallments >= 0 &&
+      data.paidInstallments <= 600 &&
+      (data.totalInstallments == 0 || data.paidInstallments <= data.totalInstallments) &&
+      data.notes is string &&
+      data.notes.size() <= 300 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /appConfig/{configId} {
       allow get: if isValidId(configId) && configId == 'global' && isSignedIn();
@@ -433,6 +508,52 @@ service cloud.firestore {
           existsAfter(/databases/$(database)/documents/users/$(userId)/obligations/$(incoming().obligationId));
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(paymentId) && isOwner(userId);
+      }
+
+      match /vehicles/{vehicleId} {
+        allow get: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId) &&
+          isValidVehicle(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId) &&
+          isValidVehicle(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'plate', 'year', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId);
+      }
+
+      match /vehicleExpenses/{expenseId} {
+        allow get: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
+          isValidVehicleExpense(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId));
+        allow update: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
+          isValidVehicleExpense(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId)) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'paidInstallments', 'dueDate', 'isPaid', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'vehicleId', 'category', 'title', 'provider', 'amount',
+              'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
+              'totalInstallments', 'paidInstallments', 'notes', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
       }
     }
   }

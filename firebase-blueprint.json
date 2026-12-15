@@ -410,6 +410,170 @@
         "note",
         "createdAt"
       ]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Veiculo registado pelo utilizador para gestao de despesas, IUC, inspecao, seguro e prestacoes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do proprietario."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Marca e modelo do veiculo."
+        },
+        "plate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Matricula do veiculo."
+        },
+        "year": {
+          "type": "number",
+          "description": "Ano do veiculo (0 se nao especificado)."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Observacoes sobre o veiculo."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criacao no servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de atualizacao no servidor."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "plate",
+        "year",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VehicleExpense": {
+      "title": "VehicleExpense",
+      "description": "Despesa ou financiamento de veiculo (IUC, inspecao, seguro, prestacoes com entrada e abatimento, oficina, combustivel, portagens).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do proprietario."
+        },
+        "vehicleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID do veiculo associado."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["iuc", "inspection", "insurance", "installment", "workshop", "fuel", "tolls", "other"],
+          "description": "Categoria da despesa do veiculo."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Descricao da despesa ou financiamento."
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Seguradora, oficina, financeira ou posto."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Valor da despesa ou da prestacao mensal."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Data do gasto ou inicio do financiamento (YYYY-MM-DD)."
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10,
+          "description": "Data do proximo vencimento ou renovacao (YYYY-MM-DD ou vazio)."
+        },
+        "isPaid": {
+          "type": "boolean",
+          "description": "Indica se o gasto ou financiamento esta liquidado."
+        },
+        "odometerKm": {
+          "type": "number",
+          "description": "Quilometragem registada."
+        },
+        "downPayment": {
+          "type": "number",
+          "description": "Valor de entrada inicial para prestacoes de compra."
+        },
+        "totalInstallments": {
+          "type": "number",
+          "description": "Numero total de prestacoes contratadas."
+        },
+        "paidInstallments": {
+          "type": "number",
+          "description": "Numero de prestacoes ja abatidas."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Notas adicionais."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criacao no servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de atualizacao no servidor."
+        }
+      },
+      "required": [
+        "ownerId",
+        "vehicleId",
+        "category",
+        "title",
+        "provider",
+        "amount",
+        "date",
+        "dueDate",
+        "isPaid",
+        "odometerKm",
+        "downPayment",
+        "totalInstallments",
+        "paidInstallments",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -436,6 +600,14 @@
     "/users/{userId}/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PaymentRecord" },
       "description": "Subcolecao privada de historico de pagamentos efetuados."
+    },
+    "/users/{userId}/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Subcolecao privada de veiculos do utilizador."
+    },
+    "/users/{userId}/vehicleExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/VehicleExpense" },
+      "description": "Subcolecao privada de gastos e prestacoes de veiculos."
     }
   }
 }

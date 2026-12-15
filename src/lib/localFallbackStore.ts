@@ -444,6 +444,258 @@ export const localFallbackStore = {
     };
   },
 
+  restoreWorkspace(
+    token: string,
+    payload: {
+      settings?: Partial<UserPlanSettings>;
+      obligations?: Partial<Obligation>[];
+      payments?: Partial<PaymentRecord>[];
+      vehicles?: Partial<Vehicle>[];
+      vehicleExpenses?: Partial<VehicleExpense>[];
+      overwriteSettings?: boolean;
+    },
+  ): {
+    restored: { obligations: number; payments: number; vehicles: number; vehicleExpenses: number };
+    workspace: WorkspaceResponse;
+  } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const userId = user.id;
+    const now = new Date().toISOString();
+    const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+    const hadNoData =
+      !store.obligations.some((o) => o.ownerId === userId) &&
+      !store.payments.some((p) => p.ownerId === userId) &&
+      !store.vehicles.some((v) => v.ownerId === userId) &&
+      !store.vehicleExpenses.some((ve) => ve.ownerId === userId);
+
+    const existingObIds = new Set(
+      store.obligations.filter((o) => o.ownerId === userId).map((o) => o.id),
+    );
+    const existingPayIds = new Set(
+      store.payments.filter((p) => p.ownerId === userId).map((p) => p.id),
+    );
+    const existingVehIds = new Set(
+      store.vehicles.filter((v) => v.ownerId === userId).map((v) => v.id),
+    );
+    const existingVExpIds = new Set(
+      store.vehicleExpenses.filter((ve) => ve.ownerId === userId).map((ve) => ve.id),
+    );
+
+    let addedObligations = 0;
+    let addedPayments = 0;
+    let addedVehicles = 0;
+    let addedVehicleExpenses = 0;
+
+    for (const raw of (payload.obligations ?? []).slice(0, 1000)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rawId =
+        typeof raw.id === 'string' && SAFE_ID_REGEX.test(raw.id) ? raw.id : makeId('ob');
+      if (existingObIds.has(rawId)) continue;
+      const title = clampString(raw.title, 100);
+      if (!title) continue;
+      const ob: Obligation = {
+        id: rawId,
+        ownerId: userId,
+        title,
+        provider: clampString(raw.provider, 80),
+        category: VALID_CATEGORIES.includes(raw.category as ObligationCategory)
+          ? (raw.category as ObligationCategory)
+          : 'cards',
+        kind: VALID_KINDS.includes(raw.kind as ObligationKind)
+          ? (raw.kind as ObligationKind)
+          : 'installment',
+        installmentAmount: clampNumber(raw.installmentAmount, 0.01, 10000000),
+        totalAmount: clampNumber(raw.totalAmount, 0, 100000000),
+        remainingAmount: clampNumber(raw.remainingAmount, 0, 100000000),
+        totalInstallments: Math.round(clampNumber(raw.totalInstallments, 0, 600)),
+        paidInstallments: Math.round(clampNumber(raw.paidInstallments, 0, 600)),
+        interestRateMonthly: clampNumber(raw.interestRateMonthly, 0, 100),
+        nextDueDate:
+          typeof raw.nextDueDate === 'string' && DATE_REGEX.test(raw.nextDueDate)
+            ? raw.nextDueDate
+            : todayISO(),
+        alertDaysBefore: Math.round(clampNumber(raw.alertDaysBefore, 0, 60)),
+        status: VALID_STATUSES.includes(raw.status as ObligationStatus)
+          ? (raw.status as ObligationStatus)
+          : 'active',
+        notes: clampString(raw.notes, 300),
+        createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
+        updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now,
+      };
+      store.obligations.push(ob);
+      existingObIds.add(ob.id);
+      addedObligations += 1;
+    }
+
+    for (const raw of (payload.payments ?? []).slice(0, 2000)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rawId =
+        typeof raw.id === 'string' && SAFE_ID_REGEX.test(raw.id) ? raw.id : makeId('pay');
+      if (existingPayIds.has(rawId)) continue;
+      const obligationId = clampString(raw.obligationId, 128);
+      const obligationTitle = clampString(raw.obligationTitle, 100);
+      if (!obligationId || !obligationTitle) continue;
+      const payment: PaymentRecord = {
+        id: rawId,
+        ownerId: userId,
+        obligationId,
+        obligationTitle,
+        category: VALID_CATEGORIES.includes(raw.category as ObligationCategory)
+          ? (raw.category as ObligationCategory)
+          : 'other',
+        amount: clampNumber(raw.amount, 0.01, 10000000),
+        paidDate:
+          typeof raw.paidDate === 'string' && DATE_REGEX.test(raw.paidDate)
+            ? raw.paidDate
+            : todayISO(),
+        installmentNumber: Math.round(clampNumber(raw.installmentNumber, 0, 600)),
+        note: clampString(raw.note, 200),
+        createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
+      };
+      store.payments.push(payment);
+      existingPayIds.add(payment.id);
+      addedPayments += 1;
+    }
+
+    for (const raw of (payload.vehicles ?? []).slice(0, 500)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rawId =
+        typeof raw.id === 'string' && SAFE_ID_REGEX.test(raw.id) ? raw.id : makeId('veh');
+      if (existingVehIds.has(rawId)) continue;
+      const name = clampString(raw.name, 80);
+      if (!name) continue;
+      const rawYear = Number(raw.year);
+      const year =
+        Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? Math.round(rawYear) : 0;
+      const vehicle: Vehicle = {
+        id: rawId,
+        ownerId: userId,
+        name,
+        plate: clampString(raw.plate, 20).toUpperCase(),
+        year,
+        notes: clampString(raw.notes, 300),
+        createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
+        updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now,
+      };
+      store.vehicles.push(vehicle);
+      existingVehIds.add(vehicle.id);
+      addedVehicles += 1;
+    }
+
+    for (const raw of (payload.vehicleExpenses ?? []).slice(0, 2000)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rawId =
+        typeof raw.id === 'string' && SAFE_ID_REGEX.test(raw.id) ? raw.id : makeId('vexp');
+      if (existingVExpIds.has(rawId)) continue;
+      const vehicleId = clampString(raw.vehicleId, 128);
+      if (!vehicleId || !existingVehIds.has(vehicleId)) continue;
+      const title = clampString(raw.title, 100);
+      if (!title) continue;
+      const category: VehicleExpenseCategory = VALID_VEHICLE_CATEGORIES.includes(
+        raw.category as VehicleExpenseCategory,
+      )
+        ? (raw.category as VehicleExpenseCategory)
+        : 'other';
+      const isInstallment = category === 'installment';
+      const downPayment = isInstallment ? clampNumber(raw.downPayment, 0, 100000000) : 0;
+      const totalInstallments = isInstallment
+        ? Math.round(clampNumber(raw.totalInstallments, 0, 600))
+        : 0;
+      const paidInstallments = isInstallment
+        ? Math.round(
+            clampNumber(
+              raw.paidInstallments,
+              0,
+              totalInstallments > 0 ? totalInstallments : 600,
+            ),
+          )
+        : 0;
+      const isPaid =
+        isInstallment && totalInstallments > 0
+          ? paidInstallments >= totalInstallments
+          : raw.isPaid !== false;
+      const expense: VehicleExpense = {
+        id: rawId,
+        ownerId: userId,
+        vehicleId,
+        category,
+        title,
+        provider: clampString(raw.provider, 80),
+        amount: clampNumber(raw.amount, 0.01, 10000000),
+        date:
+          typeof raw.date === 'string' && DATE_REGEX.test(raw.date) ? raw.date : todayISO(),
+        dueDate:
+          typeof raw.dueDate === 'string' && DATE_REGEX.test(raw.dueDate) ? raw.dueDate : '',
+        isPaid,
+        odometerKm: Math.round(clampNumber(raw.odometerKm, 0, 5000000)),
+        downPayment,
+        totalInstallments,
+        paidInstallments,
+        notes: clampString(raw.notes, 300),
+        createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
+        updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now,
+      };
+      store.vehicleExpenses.push(expense);
+      existingVExpIds.add(expense.id);
+      addedVehicleExpenses += 1;
+    }
+
+    let settings = getOrCreateUserSettings(store, userId);
+    if (payload.settings && (hadNoData || payload.overwriteSettings === true)) {
+      settings = {
+        ownerId: userId,
+        monthlyBudget: clampNumber(
+          payload.settings.monthlyBudget ?? settings.monthlyBudget,
+          0,
+          10000000,
+        ),
+        payoffStrategy: VALID_STRATEGIES.includes(
+          payload.settings.payoffStrategy as PayoffStrategy,
+        )
+          ? (payload.settings.payoffStrategy as PayoffStrategy)
+          : settings.payoffStrategy,
+        defaultAlertDays: Math.round(
+          clampNumber(payload.settings.defaultAlertDays ?? settings.defaultAlertDays, 0, 60),
+        ),
+        currency: VALID_CURRENCIES.includes(payload.settings.currency as CurrencyCode)
+          ? (payload.settings.currency as CurrencyCode)
+          : settings.currency,
+        updatedAt: now,
+      };
+      store.settingsByUser[userId] = settings;
+    }
+
+    writeLocalStore(store);
+
+    return {
+      restored: {
+        obligations: addedObligations,
+        payments: addedPayments,
+        vehicles: addedVehicles,
+        vehicleExpenses: addedVehicleExpenses,
+      },
+      workspace: {
+        user: toPublicAccount(user),
+        appConfig: store.appConfig,
+        settings,
+        obligations: store.obligations
+          .filter((o) => o.ownerId === userId)
+          .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
+        payments: store.payments
+          .filter((p) => p.ownerId === userId)
+          .sort((a, b) => b.paidDate.localeCompare(a.paidDate)),
+        vehicles: store.vehicles
+          .filter((v) => v.ownerId === userId)
+          .sort((a, b) => a.name.localeCompare(b.name)),
+        vehicleExpenses: store.vehicleExpenses
+          .filter((ve) => ve.ownerId === userId)
+          .sort((a, b) => b.date.localeCompare(a.date)),
+      },
+    };
+  },
+
   async changePassword(
     token: string,
     payload: { currentPassword: string; newPassword: string },

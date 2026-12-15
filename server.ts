@@ -432,7 +432,7 @@ async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -558,6 +558,282 @@ async function startServer() {
       payments,
       vehicles,
       vehicleExpenses,
+    });
+  });
+
+  // Non-destructive workspace restore / merge (auto-recovery after container reset, cloud sync, or JSON backup import)
+  app.post('/api/workspace/restore', requireAuth, (req: AuthenticatedRequest, res) => {
+    const store = readStore();
+    const userId = req.authUser!.id;
+    const now = new Date().toISOString();
+    const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+    const hadNoData =
+      !store.obligations.some((o) => o.ownerId === userId) &&
+      !store.payments.some((p) => p.ownerId === userId) &&
+      !store.vehicles.some((v) => v.ownerId === userId) &&
+      !store.vehicleExpenses.some((ve) => ve.ownerId === userId);
+
+    const existingObIds = new Set(
+      store.obligations.filter((o) => o.ownerId === userId).map((o) => o.id),
+    );
+    const existingPayIds = new Set(
+      store.payments.filter((p) => p.ownerId === userId).map((p) => p.id),
+    );
+    const existingVehIds = new Set(
+      store.vehicles.filter((v) => v.ownerId === userId).map((v) => v.id),
+    );
+    const existingVExpIds = new Set(
+      store.vehicleExpenses.filter((ve) => ve.ownerId === userId).map((ve) => ve.id),
+    );
+
+    let addedObligations = 0;
+    let addedPayments = 0;
+    let addedVehicles = 0;
+    let addedVehicleExpenses = 0;
+
+    // 1. Merge obligations (non-destructive: never overwrites existing IDs)
+    const incomingObligations = Array.isArray(req.body?.obligations)
+      ? req.body.obligations.slice(0, 1000)
+      : [];
+    for (const raw of incomingObligations) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      const rawId = typeof rec.id === 'string' && SAFE_ID_REGEX.test(rec.id)
+        ? rec.id
+        : `ob_${crypto.randomUUID().replace(/-/g, '')}`;
+      if (existingObIds.has(rawId)) continue;
+      const title = clampString(rec.title, 100);
+      if (!title) continue;
+      const ob: StoredObligation = {
+        id: rawId,
+        ownerId: userId,
+        title,
+        provider: clampString(rec.provider, 80),
+        category: VALID_CATEGORIES.includes(rec.category as ObligationCategory)
+          ? (rec.category as ObligationCategory)
+          : 'cards',
+        kind: VALID_KINDS.includes(rec.kind as ObligationKind)
+          ? (rec.kind as ObligationKind)
+          : 'installment',
+        installmentAmount: clampNumber(rec.installmentAmount, 0.01, 10000000),
+        totalAmount: clampNumber(rec.totalAmount, 0, 100000000),
+        remainingAmount: clampNumber(rec.remainingAmount, 0, 100000000),
+        totalInstallments: Math.round(clampNumber(rec.totalInstallments, 0, 600)),
+        paidInstallments: Math.round(clampNumber(rec.paidInstallments, 0, 600)),
+        interestRateMonthly: clampNumber(rec.interestRateMonthly, 0, 100),
+        nextDueDate:
+          typeof rec.nextDueDate === 'string' && DATE_REGEX.test(rec.nextDueDate)
+            ? rec.nextDueDate
+            : todayISO(),
+        alertDaysBefore: Math.round(clampNumber(rec.alertDaysBefore, 0, 60)),
+        status: VALID_STATUSES.includes(rec.status as ObligationStatus)
+          ? (rec.status as ObligationStatus)
+          : 'active',
+        notes: clampString(rec.notes, 300),
+        createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : now,
+        updatedAt: typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now,
+      };
+      store.obligations.push(ob);
+      existingObIds.add(ob.id);
+      addedObligations += 1;
+    }
+
+    // 2. Merge payments
+    const incomingPayments = Array.isArray(req.body?.payments)
+      ? req.body.payments.slice(0, 2000)
+      : [];
+    for (const raw of incomingPayments) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      const rawId = typeof rec.id === 'string' && SAFE_ID_REGEX.test(rec.id)
+        ? rec.id
+        : `pay_${crypto.randomUUID().replace(/-/g, '')}`;
+      if (existingPayIds.has(rawId)) continue;
+      const obligationId = clampString(rec.obligationId, 128);
+      const obligationTitle = clampString(rec.obligationTitle, 100);
+      if (!obligationId || !obligationTitle) continue;
+      const payment: StoredPayment = {
+        id: rawId,
+        ownerId: userId,
+        obligationId,
+        obligationTitle,
+        category: VALID_CATEGORIES.includes(rec.category as ObligationCategory)
+          ? (rec.category as ObligationCategory)
+          : 'other',
+        amount: clampNumber(rec.amount, 0.01, 10000000),
+        paidDate:
+          typeof rec.paidDate === 'string' && DATE_REGEX.test(rec.paidDate)
+            ? rec.paidDate
+            : todayISO(),
+        installmentNumber: Math.round(clampNumber(rec.installmentNumber, 0, 600)),
+        note: clampString(rec.note, 200),
+        createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : now,
+      };
+      store.payments.push(payment);
+      existingPayIds.add(payment.id);
+      addedPayments += 1;
+    }
+
+    // 3. Merge vehicles
+    const incomingVehicles = Array.isArray(req.body?.vehicles)
+      ? req.body.vehicles.slice(0, 500)
+      : [];
+    for (const raw of incomingVehicles) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      const rawId = typeof rec.id === 'string' && SAFE_ID_REGEX.test(rec.id)
+        ? rec.id
+        : `veh_${crypto.randomUUID().replace(/-/g, '')}`;
+      if (existingVehIds.has(rawId)) continue;
+      const name = clampString(rec.name, 80);
+      if (!name) continue;
+      const rawYear = Number(rec.year);
+      const year =
+        Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? Math.round(rawYear) : 0;
+      const vehicle: StoredVehicle = {
+        id: rawId,
+        ownerId: userId,
+        name,
+        plate: clampString(rec.plate, 20).toUpperCase(),
+        year,
+        notes: clampString(rec.notes, 300),
+        createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : now,
+        updatedAt: typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now,
+      };
+      store.vehicles.push(vehicle);
+      existingVehIds.add(vehicle.id);
+      addedVehicles += 1;
+    }
+
+    // 4. Merge vehicle expenses (must belong to a valid vehicle in existingVehIds)
+    const incomingVehicleExpenses = Array.isArray(req.body?.vehicleExpenses)
+      ? req.body.vehicleExpenses.slice(0, 2000)
+      : [];
+    for (const raw of incomingVehicleExpenses) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      const rawId = typeof rec.id === 'string' && SAFE_ID_REGEX.test(rec.id)
+        ? rec.id
+        : `vexp_${crypto.randomUUID().replace(/-/g, '')}`;
+      if (existingVExpIds.has(rawId)) continue;
+      const vehicleId = clampString(rec.vehicleId, 128);
+      if (!vehicleId || !existingVehIds.has(vehicleId)) continue;
+      const title = clampString(rec.title, 100);
+      if (!title) continue;
+      const category: VehicleExpenseCategory = VALID_VEHICLE_CATEGORIES.includes(
+        rec.category as VehicleExpenseCategory,
+      )
+        ? (rec.category as VehicleExpenseCategory)
+        : 'other';
+      const isInstallment = category === 'installment';
+      const downPayment = isInstallment ? clampNumber(rec.downPayment, 0, 100000000) : 0;
+      const totalInstallments = isInstallment
+        ? Math.round(clampNumber(rec.totalInstallments, 0, 600))
+        : 0;
+      const paidInstallments = isInstallment
+        ? Math.round(
+            clampNumber(
+              rec.paidInstallments,
+              0,
+              totalInstallments > 0 ? totalInstallments : 600,
+            ),
+          )
+        : 0;
+      const isPaid =
+        isInstallment && totalInstallments > 0
+          ? paidInstallments >= totalInstallments
+          : rec.isPaid !== false;
+      const expense: StoredVehicleExpense = {
+        id: rawId,
+        ownerId: userId,
+        vehicleId,
+        category,
+        title,
+        provider: clampString(rec.provider, 80),
+        amount: clampNumber(rec.amount, 0.01, 10000000),
+        date:
+          typeof rec.date === 'string' && DATE_REGEX.test(rec.date) ? rec.date : todayISO(),
+        dueDate:
+          typeof rec.dueDate === 'string' && DATE_REGEX.test(rec.dueDate) ? rec.dueDate : '',
+        isPaid,
+        odometerKm: Math.round(clampNumber(rec.odometerKm, 0, 5000000)),
+        downPayment,
+        totalInstallments,
+        paidInstallments,
+        notes: clampString(rec.notes, 300),
+        createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : now,
+        updatedAt: typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now,
+      };
+      store.vehicleExpenses.push(expense);
+      existingVExpIds.add(expense.id);
+      addedVehicleExpenses += 1;
+    }
+
+    // 5. Merge settings only when server had empty workspace or overwriteSettings === true
+    let settings = getOrCreateUserSettings(store, userId);
+    const incomingSettings = req.body?.settings as Partial<StoredUserSettings> | undefined;
+    if (incomingSettings && typeof incomingSettings === 'object' && (hadNoData || req.body?.overwriteSettings === true)) {
+      settings = {
+        ownerId: userId,
+        monthlyBudget: clampNumber(
+          incomingSettings.monthlyBudget ?? settings.monthlyBudget,
+          0,
+          10000000,
+        ),
+        payoffStrategy: VALID_STRATEGIES.includes(incomingSettings.payoffStrategy as PayoffStrategy)
+          ? (incomingSettings.payoffStrategy as PayoffStrategy)
+          : settings.payoffStrategy,
+        defaultAlertDays: Math.round(
+          clampNumber(incomingSettings.defaultAlertDays ?? settings.defaultAlertDays, 0, 60),
+        ),
+        currency: VALID_CURRENCIES.includes(incomingSettings.currency as CurrencyCode)
+          ? (incomingSettings.currency as CurrencyCode)
+          : settings.currency,
+        updatedAt: now,
+      };
+      store.settingsByUser[userId] = settings;
+    }
+
+    if (
+      addedObligations > 0 ||
+      addedPayments > 0 ||
+      addedVehicles > 0 ||
+      addedVehicleExpenses > 0 ||
+      (incomingSettings && (hadNoData || req.body?.overwriteSettings === true))
+    ) {
+      writeStore(store);
+    }
+
+    const obligations = store.obligations
+      .filter((o) => o.ownerId === userId)
+      .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
+    const payments = store.payments
+      .filter((p) => p.ownerId === userId)
+      .sort((a, b) => b.paidDate.localeCompare(a.paidDate));
+    const vehicles = store.vehicles
+      .filter((v) => v.ownerId === userId)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const vehicleExpenses = store.vehicleExpenses
+      .filter((ve) => ve.ownerId === userId)
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    res.json({
+      restored: {
+        obligations: addedObligations,
+        payments: addedPayments,
+        vehicles: addedVehicles,
+        vehicleExpenses: addedVehicleExpenses,
+      },
+      workspace: {
+        user: toPublicAccount(req.authUser!),
+        appConfig: store.appConfig,
+        settings,
+        obligations,
+        payments,
+        vehicles,
+        vehicleExpenses,
+      },
     });
   });
 
