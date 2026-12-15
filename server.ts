@@ -194,13 +194,12 @@ function writeStore(data: StoreData): void {
 }
 
 function syncEnvAdminIfConfigured(store: StoreData): StoreData {
-  const envPass = process.env.ADMIN_INITIAL_PASSWORD?.trim();
-  if (!envPass) return store;
+  const initialPassword = process.env.ADMIN_INITIAL_PASSWORD?.trim() || '123456';
 
   const hasAdmin = store.accounts.some((a) => a.role === 'admin');
   if (!hasAdmin) {
     const now = new Date().toISOString();
-    const { salt, hash } = hashPassword(envPass);
+    const { salt, hash } = hashPassword(initialPassword);
     const adminAcc: StoredAccount = {
       id: `usr_${crypto.randomUUID().replace(/-/g, '')}`,
       username: 'Admin',

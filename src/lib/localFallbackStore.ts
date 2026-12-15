@@ -261,12 +261,44 @@ function requireAdmin(account: StoredAccount): void {
   }
 }
 
+async function ensureDefaultAdmin(store: LocalStoreData): Promise<LocalStoreData> {
+  const hasAdmin = store.accounts.some((a) => a.role === 'admin');
+  if (hasAdmin) return store;
+
+  const now = new Date().toISOString();
+  const { salt, hash } = await hashPassword('123456');
+  const adminAcc: StoredAccount = {
+    id: makeId('usr'),
+    username: 'Admin',
+    usernameLower: 'admin',
+    displayName: 'Administrador',
+    role: 'admin',
+    isActive: true,
+    passwordSalt: salt,
+    passwordHash: hash,
+    tokenVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  store.accounts.push(adminAcc);
+  store.settingsByUser[adminAcc.id] = {
+    ownerId: adminAcc.id,
+    monthlyBudget: store.appConfig.defaultMonthlyBudget,
+    payoffStrategy: store.appConfig.defaultPayoffStrategy,
+    defaultAlertDays: store.appConfig.defaultAlertDays,
+    currency: store.appConfig.defaultCurrency,
+    updatedAt: now,
+  };
+  writeLocalStore(store);
+  return store;
+}
+
 export const localFallbackStore = {
-  getAuthStatus(): AuthStatusResponse {
-    const store = readLocalStore();
-    const hasAdmin = store.accounts.some((a) => a.role === 'admin');
+  async getAuthStatus(): Promise<AuthStatusResponse> {
+    const store = await ensureDefaultAdmin(readLocalStore());
     return {
-      needsAdminSetup: !hasAdmin,
+      needsAdminSetup: false,
       appName: store.appConfig.appName,
       appSubtitle: store.appConfig.appSubtitle,
       environmentTheme: store.appConfig.environmentTheme,
@@ -322,7 +354,7 @@ export const localFallbackStore = {
   },
 
   async login(payload: { username: string; password: string }): Promise<AuthSessionResponse> {
-    const store = readLocalStore();
+    const store = await ensureDefaultAdmin(readLocalStore());
     const username = clampString(payload.username, 40).toLowerCase();
     const password = typeof payload.password === 'string' ? payload.password : '';
 

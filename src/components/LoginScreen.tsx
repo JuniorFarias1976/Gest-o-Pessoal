@@ -5,23 +5,16 @@ import {
   Dumbbell,
   Eye,
   EyeOff,
-  KeyRound,
   Lock,
   Smartphone,
-  UserCheck,
 } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
-import {
-  bootstrapInitialAdmin,
-  loginWithCredentials,
-  type AuthSessionResponse,
-} from '../lib/apiClient';
+import { useState, type FormEvent } from 'react';
+import { loginWithCredentials, type AuthSessionResponse } from '../lib/apiClient';
 import { OfflineIndicator } from './OfflineIndicator';
 
 interface LoginScreenProps {
   appName: string;
   appSubtitle: string;
-  needsAdminSetup: boolean;
   statusLoading: boolean;
   statusError: string | null;
   onRetryStatus: () => void;
@@ -31,24 +24,16 @@ interface LoginScreenProps {
 export function LoginScreen({
   appName,
   appSubtitle,
-  needsAdminSetup,
   statusLoading,
   statusError,
   onRetryStatus,
   onAuthenticated,
 }: LoginScreenProps) {
-  const [username, setUsername] = useState(needsAdminSetup ? 'Admin' : '');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (needsAdminSetup && !username) {
-      setUsername('Admin');
-    }
-  }, [needsAdminSetup, username]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -62,31 +47,6 @@ export function LoginScreen({
       onAuthenticated(session);
     } catch (error) {
       setErrorMsg(error instanceof Error ? error.message : 'Falha ao iniciar sessão.');
-      setSubmitting(false);
-    }
-  };
-
-  const handleBootstrapAdmin = async (e: FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    if (password.length < 4) {
-      setErrorMsg('A palavra-passe deve ter pelo menos 4 caracteres.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setErrorMsg('As palavras-passe não coincidem.');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const session = await bootstrapInitialAdmin({
-        username: username.trim() || 'Admin',
-        password,
-        displayName: 'Administrador',
-      });
-      onAuthenticated(session);
-    } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : 'Falha ao ativar administrador.');
       setSubmitting(false);
     }
   };
@@ -133,7 +93,7 @@ export function LoginScreen({
               pagamentos.
             </p>
 
-            {/* Login or Initial Admin Activation Card */}
+            {/* Login Card */}
             <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-6 max-w-md space-y-4">
               {statusLoading ? (
                 <div className="py-6 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -155,88 +115,6 @@ export function LoginScreen({
                     Tentar Ligação Novamente
                   </button>
                 </div>
-              ) : needsAdminSetup ? (
-                <form onSubmit={handleBootstrapAdmin} className="space-y-4">
-                  <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900 dark:text-slate-100">
-                    <KeyRound className="w-4 h-4 text-teal-700 dark:text-teal-400" />
-                    <span>Primeiro Acesso — Configurar Administrador</span>
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Defina a palavra-passe inicial para a conta <strong>Admin</strong> (por exemplo,{' '}
-                    <span className="font-mono">123456</span>). Poderá redefinir o nome e a
-                    palavra-passe dentro do painel de Administração.
-                  </p>
-
-                  {errorMsg && (
-                    <div
-                      role="alert"
-                      className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300"
-                    >
-                      {errorMsg}
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Nome do Administrador
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Admin"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Palavra-passe Inicial
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Ex.: 123456"
-                        className="w-full px-3.5 py-2.5 pr-10 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                        aria-label="Mostrar ou ocultar palavra-passe"
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Confirmar Palavra-passe
-                    </label>
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Repita a palavra-passe"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-sm font-semibold rounded-lg transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                  >
-                    <UserCheck className="w-4 h-4" />
-                    {submitting ? 'A ativar...' : 'Ativar Administrador e Entrar'}
-                  </button>
-                </form>
               ) : (
                 <form onSubmit={handleLogin} className="space-y-4">
                   <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900 dark:text-slate-100">

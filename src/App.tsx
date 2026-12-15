@@ -107,7 +107,6 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
-  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
 
   const [appConfig, setAppConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
   const [themeOverride, setThemeOverride] = useState<EnvironmentTheme | null>(null);
@@ -157,7 +156,6 @@ export default function App() {
     setStatusError(null);
     try {
       const status = await fetchAuthStatus();
-      setNeedsAdminSetup(status.needsAdminSetup);
       setAppConfig((prev) => ({
         ...prev,
         appName: status.appName || prev.appName,
@@ -204,7 +202,6 @@ export default function App() {
     setCurrentUser(session.user);
     setAppConfig(session.appConfig);
     setSettings(session.settings);
-    setNeedsAdminSetup(false);
     setActiveTab('overview');
     void loadWorkspace(session.token);
   };
@@ -387,7 +384,6 @@ export default function App() {
       <LoginScreen
         appName={appConfig.appName}
         appSubtitle={appConfig.appSubtitle}
-        needsAdminSetup={needsAdminSetup}
         statusLoading={statusLoading}
         statusError={statusError}
         onRetryStatus={() => void refreshAuthStatus()}
