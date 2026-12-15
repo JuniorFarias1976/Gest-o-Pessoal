@@ -1,0 +1,6 @@
+{
+  "name": "ParcelaCerta",
+  "description": "Gestao inteligente de prestacoes, dividas de cartoes, financiamentos, ginasio, telecomunicacoes, alertas de vencimento e plano de pagamentos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

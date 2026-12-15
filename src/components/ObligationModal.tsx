@@ -1,0 +1,511 @@
+import { X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  BLUEPRINT_LIMITS,
+  CATEGORY_META,
+  KIND_META,
+  type CurrencyCode,
+  type Obligation,
+  type ObligationCategory,
+  type ObligationKind,
+  type ObligationStatus,
+} from '../types/finance';
+import { getTodayISO } from '../lib/financeUtils';
+import type { ObligationDraftInput } from '../lib/apiClient';
+
+interface ObligationModalProps {
+  isOpen: boolean;
+  editing: Obligation | null;
+  defaultAlertDays: number;
+  currency: CurrencyCode;
+  enabledCategories: ObligationCategory[];
+  onClose: () => void;
+  onSave: (draft: ObligationDraftInput) => Promise<void>;
+}
+
+const inputClass =
+  'w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500';
+const inputMonoClass = `${inputClass} font-mono tabular-nums`;
+
+export function ObligationModal({
+  isOpen,
+  editing,
+  defaultAlertDays,
+  currency,
+  enabledCategories,
+  onClose,
+  onSave,
+}: ObligationModalProps) {
+  const [title, setTitle] = useState('');
+  const [provider, setProvider] = useState('');
+  const [category, setCategory] = useState<ObligationCategory>(
+    enabledCategories[0] ?? 'cards',
+  );
+  const [kind, setKind] = useState<ObligationKind>('installment');
+  const [installmentAmount, setInstallmentAmount] = useState('100');
+  const [totalAmount, setTotalAmount] = useState('1200');
+  const [remainingAmount, setRemainingAmount] = useState('1200');
+  const [totalInstallments, setTotalInstallments] = useState('12');
+  const [paidInstallments, setPaidInstallments] = useState('0');
+  const [interestRateMonthly, setInterestRateMonthly] = useState('0');
+  const [nextDueDate, setNextDueDate] = useState(getTodayISO());
+  const [alertDaysBefore, setAlertDaysBefore] = useState(String(defaultAlertDays));
+  const [status, setStatus] = useState<ObligationStatus>('active');
+  const [notes, setNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (editing) {
+      setTitle(editing.title);
+      setProvider(editing.provider);
+      setCategory(editing.category);
+      setKind(editing.kind);
+      setInstallmentAmount(String(editing.installmentAmount));
+      setTotalAmount(String(editing.totalAmount));
+      setRemainingAmount(String(editing.remainingAmount));
+      setTotalInstallments(String(editing.totalInstallments));
+      setPaidInstallments(String(editing.paidInstallments));
+      setInterestRateMonthly(String(editing.interestRateMonthly));
+      setNextDueDate(editing.nextDueDate);
+      setAlertDaysBefore(String(editing.alertDaysBefore));
+      setStatus(editing.status);
+      setNotes(editing.notes);
+    } else {
+      setTitle('');
+      setProvider('');
+      setCategory(enabledCategories[0] ?? 'cards');
+      setKind('installment');
+      setInstallmentAmount('120');
+      setTotalAmount('1440');
+      setRemainingAmount('1440');
+      setTotalInstallments('12');
+      setPaidInstallments('0');
+      setInterestRateMonthly('0');
+      setNextDueDate(getTodayISO());
+      setAlertDaysBefore(String(defaultAlertDays));
+      setStatus('active');
+      setNotes('');
+    }
+    setErrorMsg(null);
+  }, [isOpen, editing, defaultAlertDays, enabledCategories]);
+
+  if (!isOpen) return null;
+
+  const handleKindChange = (newKind: ObligationKind) => {
+    setKind(newKind);
+    if (!editing) {
+      if (newKind === 'recurring') {
+        setTotalInstallments('0');
+        setPaidInstallments('0');
+        setInterestRateMonthly('0');
+        setTotalAmount(installmentAmount);
+        setRemainingAmount(installmentAmount);
+      } else if (newKind === 'card_debt') {
+        setTotalInstallments('0');
+        setInterestRateMonthly('1.8');
+      } else {
+        setTotalInstallments('12');
+      }
+    }
+  };
+
+  const handleInstallmentOrCountChange = (newInstallment: string, newTotalCount: string, newPaidCount: string) => {
+    setInstallmentAmount(newInstallment);
+    setTotalInstallments(newTotalCount);
+    setPaidInstallments(newPaidCount);
+    if (!editing) {
+      const instVal = parseFloat(newInstallment) || 0;
+      const totCnt = parseInt(newTotalCount, 10) || 0;
+      const paidCnt = parseInt(newPaidCount, 10) || 0;
+      if (kind === 'installment' && totCnt > 0) {
+        const calcTotal = Number((instVal * totCnt).toFixed(2));
+        const calcRemaining = Number((Math.max(0, totCnt - paidCnt) * instVal).toFixed(2));
+        setTotalAmount(String(calcTotal));
+        setRemainingAmount(String(calcRemaining));
+      } else if (kind === 'recurring') {
+        setTotalAmount(String(instVal));
+        setRemainingAmount(String(instVal));
+      }
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (!title.trim()) {
+      setErrorMsg('Indique um nome para o compromisso financeiro.');
+      return;
+    }
+
+    const instAmt = parseFloat(installmentAmount);
+    if (!Number.isFinite(instAmt) || instAmt <= 0) {
+      setErrorMsg('O valor da prestação ou mensalidade deve ser superior a zero.');
+      return;
+    }
+
+    if (!BLUEPRINT_LIMITS.DATE_PATTERN.test(nextDueDate)) {
+      setErrorMsg('Selecione uma data de vencimento válida.');
+      return;
+    }
+
+    const totAmt = kind === 'recurring' ? instAmt : Math.max(0, parseFloat(totalAmount) || 0);
+    const remAmt = kind === 'recurring' ? instAmt : Math.max(0, parseFloat(remainingAmount) || 0);
+    const totInst = kind === 'installment' ? Math.max(1, parseInt(totalInstallments, 10) || 1) : 0;
+    const paidInst = Math.max(0, parseInt(paidInstallments, 10) || 0);
+    const interest = Math.max(0, parseFloat(interestRateMonthly) || 0);
+    const alertDays = Math.max(0, parseInt(alertDaysBefore, 10) || 0);
+
+    setSubmitting(true);
+    try {
+      await onSave({
+        title: title.trim(),
+        provider: provider.trim(),
+        category,
+        kind,
+        installmentAmount: instAmt,
+        totalAmount: totAmt,
+        remainingAmount: remAmt,
+        totalInstallments: totInst,
+        paidInstallments: paidInst,
+        interestRateMonthly: interest,
+        nextDueDate,
+        alertDaysBefore: alertDays,
+        status,
+        notes: notes.trim(),
+      });
+      onClose();
+    } catch {
+      setErrorMsg('Não foi possível guardar este registo. Verifique os dados e tente novamente.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-black/75 flex items-center justify-center p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="obligation-modal-title"
+    >
+      <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-2xl overflow-hidden my-8">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+          <div>
+            <h2 id="obligation-modal-title" className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              {editing ? 'Editar Compromisso' : 'Novo Compromisso ou Prestação'}
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Prestações, dívidas de cartões, ginásio, telecomunicações e outros pagamentos
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            aria-label="Fechar janela"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+          {errorMsg && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-sm text-red-700 dark:text-red-300"
+            >
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Nome do Pagamento *
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={BLUEPRINT_LIMITS.TITLE_MAX}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Ex.: Cartão Visa, Ginásio, Fibra NOS"
+                className={inputClass}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Entidade / Credor
+              </label>
+              <input
+                type="text"
+                maxLength={BLUEPRINT_LIMITS.PROVIDER_MAX}
+                value={provider}
+                onChange={(e) => setProvider(e.target.value)}
+                placeholder="Ex.: Millennium, Solinca, Vodafone"
+                className={inputClass}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Categoria *
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as ObligationCategory)}
+                className={inputClass}
+              >
+                {(Object.keys(CATEGORY_META) as ObligationCategory[])
+                  .filter(
+                    (catKey) =>
+                      enabledCategories.includes(catKey) || editing?.category === catKey,
+                  )
+                  .map((catKey) => (
+                    <option key={catKey} value={catKey}>
+                      {CATEGORY_META[catKey].label}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Modalidade *
+              </label>
+              <select
+                value={kind}
+                onChange={(e) => handleKindChange(e.target.value as ObligationKind)}
+                className={inputClass}
+              >
+                {(Object.keys(KIND_META) as ObligationKind[]).map((kKey) => (
+                  <option key={kKey} value={kKey}>
+                    {KIND_META[kKey].label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">{KIND_META[kind].helper}</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                {kind === 'card_debt'
+                  ? `Pagamento Mensal (${currency}) *`
+                  : kind === 'recurring'
+                    ? `Mensalidade (${currency}) *`
+                    : `Valor da Prestação (${currency}) *`}
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                value={installmentAmount}
+                onChange={(e) =>
+                  handleInstallmentOrCountChange(e.target.value, totalInstallments, paidInstallments)
+                }
+                className={inputMonoClass}
+              />
+            </div>
+
+            {kind !== 'recurring' && (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Saldo Devedor Atual ({currency})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={remainingAmount}
+                    onChange={(e) => setRemainingAmount(e.target.value)}
+                    className={inputMonoClass}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Valor Total Inicial ({currency})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={totalAmount}
+                    onChange={(e) => setTotalAmount(e.target.value)}
+                    className={inputMonoClass}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+
+          {kind === 'installment' && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Total de Prestações
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max={BLUEPRINT_LIMITS.MAX_INSTALLMENTS}
+                  value={totalInstallments}
+                  onChange={(e) =>
+                    handleInstallmentOrCountChange(installmentAmount, e.target.value, paidInstallments)
+                  }
+                  className={inputMonoClass}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Prestações Já Pagas
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max={BLUEPRINT_LIMITS.MAX_INSTALLMENTS}
+                  value={paidInstallments}
+                  onChange={(e) =>
+                    handleInstallmentOrCountChange(installmentAmount, totalInstallments, e.target.value)
+                  }
+                  className={inputMonoClass}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Juro Mensal (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max={BLUEPRINT_LIMITS.MAX_INTEREST}
+                  value={interestRateMonthly}
+                  onChange={(e) => setInterestRateMonthly(e.target.value)}
+                  className={inputMonoClass}
+                />
+              </div>
+            </div>
+          )}
+
+          {kind === 'card_debt' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Taxa de Juro Mensal (%)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max={BLUEPRINT_LIMITS.MAX_INTEREST}
+                  value={interestRateMonthly}
+                  onChange={(e) => setInterestRateMonthly(e.target.value)}
+                  className={inputMonoClass}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Pagamentos já registados
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max={BLUEPRINT_LIMITS.MAX_INSTALLMENTS}
+                  value={paidInstallments}
+                  onChange={(e) => setPaidInstallments(e.target.value)}
+                  className={inputMonoClass}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Próximo Vencimento *
+              </label>
+              <input
+                type="date"
+                required
+                value={nextDueDate}
+                onChange={(e) => setNextDueDate(e.target.value)}
+                className={inputMonoClass}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Alertar com Antecedência (dias)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max={BLUEPRINT_LIMITS.MAX_ALERT_DAYS}
+                value={alertDaysBefore}
+                onChange={(e) => setAlertDaysBefore(e.target.value)}
+                className={inputMonoClass}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Estado
+              </label>
+              <select
+                value={status}
+                onChange={(e) => setStatus(e.target.value as ObligationStatus)}
+                className={inputClass}
+              >
+                <option value="active">Ativo</option>
+                <option value="paused">Pausado</option>
+                {editing && <option value="paid_off">Quitado</option>}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Observações
+            </label>
+            <textarea
+              rows={2}
+              maxLength={BLUEPRINT_LIMITS.NOTES_MAX}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Referência de pagamento, IBAN, condições de cancelamento ou nota do plano..."
+              className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500 resize-none"
+            />
+          </div>
+
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-5 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              {submitting ? 'A guardar...' : editing ? 'Guardar Alterações' : 'Adicionar Compromisso'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
