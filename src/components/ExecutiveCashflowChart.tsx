@@ -6,22 +6,37 @@ interface ExecutiveCashflowChartProps {
   obligations: Obligation[];
   plan: PaymentPlanSimulation;
   currency: CurrencyCode;
+  yearFilter?: string;
 }
 
 export function ExecutiveCashflowChart({
   obligations,
   plan,
   currency,
+  yearFilter = 'all',
 }: ExecutiveCashflowChartProps) {
   const activeObligations = obligations.filter((o) => o.status === 'active');
   if (activeObligations.length === 0) return null;
 
-  const recurringMonthly = plan.activeRecurringTotal;
   const now = new Date();
+  const currentYear = now.getFullYear();
+  const parsedYear = yearFilter !== 'all' ? Number(yearFilter) : currentYear;
+  if (yearFilter !== 'all' && Number.isFinite(parsedYear) && parsedYear < currentYear) {
+    return null;
+  }
+
+  const isFutureYear = yearFilter !== 'all' && Number.isFinite(parsedYear) && parsedYear > currentYear;
+  const monthOffset = isFutureYear
+    ? (parsedYear - currentYear) * 12 - now.getMonth()
+    : 0;
+  const recurringMonthly = plan.activeRecurringTotal;
 
   const months = Array.from({ length: 6 }, (_, idx) => {
-    const step = plan.schedule[idx];
-    const dt = new Date(now.getFullYear(), now.getMonth() + idx, 1);
+    const scheduleIdx = monthOffset + idx;
+    const step = plan.schedule[scheduleIdx];
+    const dt = isFutureYear
+      ? new Date(parsedYear, idx, 1)
+      : new Date(now.getFullYear(), now.getMonth() + idx, 1);
     const label = new Intl.DateTimeFormat('pt-PT', {
       month: 'short',
     })
@@ -53,7 +68,7 @@ export function ExecutiveCashflowChart({
       <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
         <div>
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 dark:tracking-[0.01em]">
-            Projeção Executiva de Fluxo Mensal (6 Meses)
+            Projeção Executiva de Fluxo Mensal ({isFutureYear ? `${parsedYear} · 6 Meses` : '6 Meses'})
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Amortização de capital, juros estimados e mensalidades fixas face ao orçamento definido

@@ -121,6 +121,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<'all' | ObligationCategory>('all');
   const [statusFilter, setStatusFilter] = useState<'active' | 'paid_off' | 'all'>('active');
+  const [yearFilter, setYearFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   const [obligationModalOpen, setObligationModalOpen] = useState(false);
@@ -254,19 +255,105 @@ export default function App() {
       );
   }, [obligations, effectiveSettings.defaultAlertDays]);
 
+  const paymentsByObligation = useMemo(() => {
+    const map = new Map<string, PaymentRecord[]>();
+    for (const p of payments) {
+      const list = map.get(p.obligationId) ?? [];
+      list.push(p);
+      map.set(p.obligationId, list);
+    }
+    return map;
+  }, [payments]);
+
+  const availableYears = useMemo(() => {
+    const years = new Set<string>();
+    years.add(String(new Date().getFullYear()));
+    for (const ob of obligations) {
+      if (ob.nextDueDate && ob.nextDueDate.length >= 4) {
+        const startYear = Number(ob.nextDueDate.slice(0, 4));
+        if (Number.isFinite(startYear)) {
+          years.add(String(startYear));
+          if (
+            ob.status === 'active' &&
+            ob.kind === 'installment' &&
+            ob.totalInstallments > ob.paidInstallments
+          ) {
+            const startMonth = Number(ob.nextDueDate.slice(5, 7)) || 1;
+            const remainingCount = ob.totalInstallments - ob.paidInstallments;
+            const endYear = Math.min(
+              startYear + 10,
+              startYear + Math.floor((startMonth - 1 + remainingCount - 1) / 12),
+            );
+            for (let y = startYear; y <= endYear; y += 1) {
+              years.add(String(y));
+            }
+          }
+        }
+      }
+    }
+    for (const p of payments) {
+      if (p.paidDate && p.paidDate.length >= 4) {
+        years.add(p.paidDate.slice(0, 4));
+      }
+    }
+    return Array.from(years).sort((a, b) => a.localeCompare(b));
+  }, [obligations, payments]);
+
+  const obligationMatchesYear = (ob: Obligation, targetYearStr: string): boolean => {
+    if (targetYearStr === 'all') return true;
+    if (ob.nextDueDate.startsWith(targetYearStr)) return true;
+    const obPayments = paymentsByObligation.get(ob.id);
+    if (obPayments?.some((p) => p.paidDate.startsWith(targetYearStr))) return true;
+    if (
+      ob.status === 'active' &&
+      ob.kind === 'installment' &&
+      ob.totalInstallments > ob.paidInstallments
+    ) {
+      const startYear = Number(ob.nextDueDate.slice(0, 4));
+      const startMonth = Number(ob.nextDueDate.slice(5, 7)) || 1;
+      const remainingCount = ob.totalInstallments - ob.paidInstallments;
+      const endYear = startYear + Math.floor((startMonth - 1 + remainingCount - 1) / 12);
+      const targetYear = Number(targetYearStr);
+      if (Number.isFinite(targetYear) && targetYear >= startYear && targetYear <= endYear) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const yearScopedObligations = useMemo(
+    () => obligations.filter((o) => obligationMatchesYear(o, yearFilter)),
+    [obligations, yearFilter, paymentsByObligation],
+  );
+
+  const overviewUrgentItems = useMemo(() => {
+    return yearScopedObligations
+      .filter((o) => o.status === 'active')
+      .map((o) => ({
+        ob: o,
+        urgency: getObligationUrgency(o, effectiveSettings.defaultAlertDays),
+      }))
+      .filter(
+        (x) =>
+          x.urgency.tier === 'overdue' ||
+          x.urgency.tier === 'due_today' ||
+          x.urgency.tier === 'due_soon',
+      );
+  }, [yearScopedObligations, effectiveSettings.defaultAlertDays]);
+
   const planSummary = useMemo(
     () =>
       computePaymentPlan(
-        obligations,
+        yearScopedObligations,
         effectiveSettings.monthlyBudget,
         effectiveSettings.payoffStrategy,
       ),
-    [obligations, effectiveSettings.monthlyBudget, effectiveSettings.payoffStrategy],
+    [yearScopedObligations, effectiveSettings.monthlyBudget, effectiveSettings.payoffStrategy],
   );
 
   const filteredObligations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return obligations.filter((o) => {
+    return yearScopedObligations.filter((o) => {
       if (categoryFilter !== 'all' && o.category !== categoryFilter) return false;
       if (statusFilter !== 'all' && o.status !== statusFilter) return false;
       if (!q) return true;
@@ -276,7 +363,7 @@ export default function App() {
         o.notes.toLowerCase().includes(q)
       );
     });
-  }, [obligations, categoryFilter, statusFilter, searchQuery]);
+  }, [yearScopedObligations, categoryFilter, statusFilter, searchQuery]);
 
   const categoryMonthlyBreakdown = useMemo(() => {
     const totals: Record<ObligationCategory, number> = {
@@ -787,7 +874,9 @@ export default function App() {
                     {formatCurrency(planSummary.totalDebtBalance, currency)}
                   </p>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
-                    Cartões e financiamentos ativos
+                    {yearFilter === 'all'
+                      ? 'Cartões e financiamentos ativos'
+                      : `Cartões e financiamentos · ${yearFilter}`}
                   </span>
                 </div>
 
@@ -809,15 +898,15 @@ export default function App() {
                   </span>
                   <p
                     className={`text-2xl font-bold font-mono tabular-nums mt-1.5 ${
-                      urgentItems.length > 0
+                      overviewUrgentItems.length > 0
                         ? 'text-red-600 dark:text-red-400'
                         : 'text-emerald-700 dark:text-emerald-400'
                     }`}
                   >
-                    {urgentItems.length}
+                    {overviewUrgentItems.length}
                   </p>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
-                    {urgentItems.length > 0
+                    {overviewUrgentItems.length > 0
                       ? 'Atrasados ou a vencer em breve'
                       : 'Todos os prazos sob controlo'}
                   </span>
@@ -844,11 +933,12 @@ export default function App() {
                 </div>
               </div>
 
-              {!dataLoading && obligations.length > 0 && (
+              {!dataLoading && yearScopedObligations.length > 0 && (
                 <ExecutiveCashflowChart
-                  obligations={obligations}
+                  obligations={yearScopedObligations}
                   plan={planSummary}
                   currency={currency}
+                  yearFilter={yearFilter}
                 />
               )}
 
@@ -895,6 +985,21 @@ export default function App() {
                     </div>
 
                     <select
+                      aria-label="Filtrar por ano"
+                      value={yearFilter}
+                      onChange={(e) => setYearFilter(e.target.value)}
+                      className="px-3 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    >
+                      <option value="all">Todos os anos</option>
+                      {availableYears.map((yr) => (
+                        <option key={yr} value={yr}>
+                          {yr}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Filtrar por estado"
                       value={statusFilter}
                       onChange={(e) =>
                         setStatusFilter(e.target.value as 'active' | 'paid_off' | 'all')
@@ -969,6 +1074,7 @@ export default function App() {
                     onClick={() => {
                       setCategoryFilter('all');
                       setStatusFilter('all');
+                      setYearFilter('all');
                       setSearchQuery('');
                     }}
                     className="mt-3 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
