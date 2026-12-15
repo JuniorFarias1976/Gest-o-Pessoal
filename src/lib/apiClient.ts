@@ -338,7 +338,13 @@ export async function deleteObligationApi(token: string, id: string): Promise<{ 
 export async function payObligationApi(
   token: string,
   id: string,
-  options: { amount: number; paidDate: string; note: string; advanceDueDate: boolean },
+  options: {
+    amount: number;
+    paidDate: string;
+    note: string;
+    advanceDueDate: boolean;
+    installmentsCount?: number;
+  },
 ): Promise<{ obligation: Obligation; payment: PaymentRecord }> {
   if (backendMode === 'local' || token.startsWith('loc_')) {
     return localFallbackStore.payObligation(token, id, options);

@@ -1030,10 +1030,22 @@ async function startServer() {
         : todayISO();
     const note = clampString(req.body?.note, 200);
     const advanceDueDate = Boolean(req.body?.advanceDueDate);
+    const rawCount = req.body?.installmentsCount;
+    const installmentsCount =
+      typeof rawCount === 'number' && Number.isFinite(rawCount)
+        ? Math.round(clampNumber(rawCount, 0, 600))
+        : 1;
     const now = new Date().toISOString();
 
-    ob.paidInstallments = Math.min(600, ob.paidInstallments + 1);
-    if (advanceDueDate) {
+    if (installmentsCount > 0) {
+      ob.paidInstallments = Math.min(
+        ob.totalInstallments > 0 ? ob.totalInstallments : 600,
+        ob.paidInstallments + installmentsCount,
+      );
+      if (advanceDueDate) {
+        ob.nextDueDate = addMonthsISO(ob.nextDueDate, installmentsCount);
+      }
+    } else if (advanceDueDate) {
       ob.nextDueDate = addMonthsISO(ob.nextDueDate, 1);
     }
 
@@ -1043,13 +1055,14 @@ async function startServer() {
     } else if (ob.kind === 'installment') {
       ob.remainingAmount = Math.max(0, Number((ob.remainingAmount - amount).toFixed(2)));
       const reachedAll = ob.totalInstallments > 0 && ob.paidInstallments >= ob.totalInstallments;
-      if (ob.remainingAmount <= 0.01 || reachedAll) {
+      if (ob.remainingAmount <= 0.01 || (reachedAll && ob.remainingAmount <= 0.5)) {
         ob.remainingAmount = 0;
         ob.status = 'paid_off';
       }
     } else {
       ob.remainingAmount = Math.max(0, Number((ob.remainingAmount - amount).toFixed(2)));
-      if (ob.remainingAmount <= 0.01) {
+      const reachedAll = ob.totalInstallments > 0 && ob.paidInstallments >= ob.totalInstallments;
+      if (ob.remainingAmount <= 0.01 || (reachedAll && ob.remainingAmount <= 0.5)) {
         ob.remainingAmount = 0;
         ob.status = 'paid_off';
       }
@@ -1064,7 +1077,10 @@ async function startServer() {
       category: ob.category,
       amount,
       paidDate,
-      installmentNumber: ob.kind === 'card_debt' ? 0 : ob.paidInstallments,
+      installmentNumber:
+        installmentsCount === 0 || (ob.kind === 'card_debt' && ob.totalInstallments === 0)
+          ? 0
+          : ob.paidInstallments,
       note,
       createdAt: now,
     };

@@ -834,7 +834,13 @@ export const localFallbackStore = {
   payObligation(
     token: string,
     id: string,
-    options: { amount: number; paidDate: string; note: string; advanceDueDate: boolean },
+    options: {
+      amount: number;
+      paidDate: string;
+      note: string;
+      advanceDueDate: boolean;
+      installmentsCount?: number;
+    },
   ): { obligation: Obligation; payment: PaymentRecord } {
     const store = readLocalStore();
     const user = requireAuth(store, token);
@@ -849,10 +855,21 @@ export const localFallbackStore = {
     const amount = clampNumber(options.amount, 0.01, 10000000);
     const paidDate = DATE_REGEX.test(options.paidDate) ? options.paidDate : todayISO();
     const note = clampString(options.note, 200);
+    const installmentsCount =
+      typeof options.installmentsCount === 'number' && Number.isFinite(options.installmentsCount)
+        ? Math.round(clampNumber(options.installmentsCount, 0, 600))
+        : 1;
     const now = new Date().toISOString();
 
-    ob.paidInstallments = Math.min(600, ob.paidInstallments + 1);
-    if (options.advanceDueDate) {
+    if (installmentsCount > 0) {
+      ob.paidInstallments = Math.min(
+        ob.totalInstallments > 0 ? ob.totalInstallments : 600,
+        ob.paidInstallments + installmentsCount,
+      );
+      if (options.advanceDueDate) {
+        ob.nextDueDate = addMonthsISO(ob.nextDueDate, installmentsCount);
+      }
+    } else if (options.advanceDueDate) {
       ob.nextDueDate = addMonthsISO(ob.nextDueDate, 1);
     }
 
@@ -862,13 +879,14 @@ export const localFallbackStore = {
     } else if (ob.kind === 'installment') {
       ob.remainingAmount = Math.max(0, Number((ob.remainingAmount - amount).toFixed(2)));
       const reachedAll = ob.totalInstallments > 0 && ob.paidInstallments >= ob.totalInstallments;
-      if (ob.remainingAmount <= 0.01 || reachedAll) {
+      if (ob.remainingAmount <= 0.01 || (reachedAll && ob.remainingAmount <= 0.5)) {
         ob.remainingAmount = 0;
         ob.status = 'paid_off';
       }
     } else {
       ob.remainingAmount = Math.max(0, Number((ob.remainingAmount - amount).toFixed(2)));
-      if (ob.remainingAmount <= 0.01) {
+      const reachedAll = ob.totalInstallments > 0 && ob.paidInstallments >= ob.totalInstallments;
+      if (ob.remainingAmount <= 0.01 || (reachedAll && ob.remainingAmount <= 0.5)) {
         ob.remainingAmount = 0;
         ob.status = 'paid_off';
       }
@@ -883,7 +901,10 @@ export const localFallbackStore = {
       category: ob.category,
       amount,
       paidDate,
-      installmentNumber: ob.kind === 'card_debt' ? 0 : ob.paidInstallments,
+      installmentNumber:
+        installmentsCount === 0 || (ob.kind === 'card_debt' && ob.totalInstallments === 0)
+          ? 0
+          : ob.paidInstallments,
       note,
       createdAt: now,
     };

@@ -633,11 +633,22 @@ export default function App() {
     }
   };
 
+  const handleCreateObligationDirect = async (draft: ObligationDraftInput) => {
+    const res = await createObligationApi(token, draft);
+    const nextObligations = [...obligations, res.obligation].sort((a, b) =>
+      a.nextDueDate.localeCompare(b.nextDueDate),
+    );
+    setObligations(nextObligations);
+    updateMirrorAfterMutation({ obligations: nextObligations });
+    mirrorToCloudSafely((fb) => syncCloudUpsertObligation(fb, res.obligation));
+  };
+
   const handleConfirmPayment = async (options: {
     amount: number;
     paidDate: string;
     note: string;
     advanceDueDate: boolean;
+    installmentsCount?: number;
   }) => {
     if (!payingObligation) return;
     const res = await payObligationApi(token, payingObligation.id, options);
@@ -1214,8 +1225,15 @@ export default function App() {
           {activeTab === 'plan' && (
             <PaymentPlanView
               obligations={obligations}
+              payments={payments}
               settings={effectiveSettings}
+              enabledCategories={appConfig.enabledCategories}
               onSaveSettings={handleSavePlanSettings}
+              onAddDebt={handleCreateObligationDirect}
+              onEditObligation={(ob) => {
+                setEditingObligation(ob);
+                setObligationModalOpen(true);
+              }}
               onPayClick={(ob) => setPayingObligation(ob)}
             />
           )}

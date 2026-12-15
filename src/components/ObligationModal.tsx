@@ -153,7 +153,12 @@ export function ObligationModal({
 
     const totAmt = kind === 'recurring' ? instAmt : Math.max(0, parseFloat(totalAmount) || 0);
     const remAmt = kind === 'recurring' ? instAmt : Math.max(0, parseFloat(remainingAmount) || 0);
-    const totInst = kind === 'installment' ? Math.max(1, parseInt(totalInstallments, 10) || 1) : 0;
+    const totInst =
+      kind === 'installment'
+        ? Math.max(1, parseInt(totalInstallments, 10) || 1)
+        : kind === 'card_debt'
+          ? Math.max(0, parseInt(totalInstallments, 10) || 0)
+          : 0;
     const paidInst = Math.max(0, parseInt(paidInstallments, 10) || 0);
     const interest = Math.max(0, parseFloat(interestRateMonthly) || 0);
     const alertDays = Math.max(0, parseInt(alertDaysBefore, 10) || 0);
@@ -399,7 +404,33 @@ export function ObligationModal({
           )}
 
           {kind === 'card_debt' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Parcelas no Contrato (0 = rotativo)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max={BLUEPRINT_LIMITS.MAX_INSTALLMENTS}
+                  value={totalInstallments}
+                  onChange={(e) => setTotalInstallments(e.target.value)}
+                  className={inputMonoClass}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Parcelas / Pagamentos Pagos
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max={BLUEPRINT_LIMITS.MAX_INSTALLMENTS}
+                  value={paidInstallments}
+                  onChange={(e) => setPaidInstallments(e.target.value)}
+                  className={inputMonoClass}
+                />
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Taxa de Juro Mensal (%)
@@ -411,19 +442,6 @@ export function ObligationModal({
                   max={BLUEPRINT_LIMITS.MAX_INTEREST}
                   value={interestRateMonthly}
                   onChange={(e) => setInterestRateMonthly(e.target.value)}
-                  className={inputMonoClass}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Pagamentos já registados
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  max={BLUEPRINT_LIMITS.MAX_INSTALLMENTS}
-                  value={paidInstallments}
-                  onChange={(e) => setPaidInstallments(e.target.value)}
                   className={inputMonoClass}
                 />
               </div>
