@@ -9,6 +9,7 @@ interface PWAInstallButtonProps {
 export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+  const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
 
   // Already running as an installed standalone app (no browser bar)
   if (isInstalled) {
@@ -70,6 +71,15 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
                 Instale o aplicativo no seu telemóvel ou computador para abrir diretamente a partir do
                 ecrã inicial em ecrã inteiro, sem barras de endereço do navegador.
               </p>
+
+              {isInIframe && (
+                <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200">
+                  Está a ver a aplicação dentro da moldura de pré-visualização. Para o telemóvel ou
+                  computador instalar como aplicativo nativo (e não apenas criar um atalho), abra o{' '}
+                  <strong>link partilhado direto</strong> numa aba própria do Chrome ou Safari e toque em{' '}
+                  <strong>Instalar aplicação</strong>.
+                </div>
+              )}
 
               {isIOS ? (
                 <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
