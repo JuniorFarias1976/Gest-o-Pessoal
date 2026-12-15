@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 
 type ObligationCategory = 'cards' | 'gym' | 'telecom' | 'financing' | 'other';
@@ -358,7 +359,13 @@ function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFuncti
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
 
   // Public auth status endpoint (checks if initial admin setup is needed)
   app.get('/api/auth/status', (_req, res) => {
@@ -1094,6 +1101,10 @@ async function startServer() {
     res.json({ appConfig: updated });
   });
 
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Rota da API não encontrada.' });
+  });
+
   // Vite middleware in development, static dist in production
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -1108,13 +1119,17 @@ async function startServer() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        allowedHosts: true,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }

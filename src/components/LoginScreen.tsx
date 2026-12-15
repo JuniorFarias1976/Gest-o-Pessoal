@@ -12,13 +12,15 @@ import {
   Sun,
   UserCheck,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   bootstrapInitialAdmin,
   loginWithCredentials,
   type AuthSessionResponse,
 } from '../lib/apiClient';
 import type { EnvironmentTheme } from '../types/finance';
+import { OfflineIndicator } from './OfflineIndicator';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginScreenProps {
   appName: string;
@@ -27,6 +29,8 @@ interface LoginScreenProps {
   onChangeEnvironment: (env: EnvironmentTheme) => void;
   needsAdminSetup: boolean;
   statusLoading: boolean;
+  statusError: string | null;
+  onRetryStatus: () => void;
   onAuthenticated: (session: AuthSessionResponse) => void;
 }
 
@@ -37,6 +41,8 @@ export function LoginScreen({
   onChangeEnvironment,
   needsAdminSetup,
   statusLoading,
+  statusError,
+  onRetryStatus,
   onAuthenticated,
 }: LoginScreenProps) {
   const [username, setUsername] = useState(needsAdminSetup ? 'Admin' : '');
@@ -45,6 +51,12 @@ export function LoginScreen({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (needsAdminSetup && !username) {
+      setUsername('Admin');
+    }
+  }, [needsAdminSetup, username]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -111,37 +123,6 @@ export function LoginScreen({
               {appName}
             </span>
           </div>
-
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
-            <a
-              href="#recursos"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              Prestações
-            </a>
-            <a
-              href="#recursos"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              Cartões
-            </a>
-            <a
-              href="#recursos"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              Alertas
-            </a>
-            <a
-              href="#recursos"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              Plano de Quitação
-            </a>
-          </nav>
-
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-            Acesso Privado
-          </span>
         </div>
       </header>
 
@@ -165,6 +146,22 @@ export function LoginScreen({
               {statusLoading ? (
                 <div className="py-6 text-center text-sm text-slate-500 dark:text-slate-400">
                   A preparar ecrã de acesso...
+                </div>
+              ) : statusError ? (
+                <div className="space-y-3">
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 leading-relaxed"
+                  >
+                    {statusError}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onRetryStatus}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Tentar Ligação Novamente
+                  </button>
                 </div>
               ) : needsAdminSetup ? (
                 <form onSubmit={handleBootstrapAdmin} className="space-y-4">
@@ -388,8 +385,7 @@ export function LoginScreen({
           <span>{appName} · Controlo de Prestações e Plano de Pagamentos</span>
 
           <div className="flex items-center gap-3 flex-wrap">
-            <span>Autenticação obrigatória em cada início</span>
-            <span aria-hidden="true">·</span>
+            <PWAInstallButton variant="compact" />
             <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg">
               <button
                 type="button"
@@ -419,6 +415,7 @@ export function LoginScreen({
           </div>
         </div>
       </footer>
+      <OfflineIndicator />
     </div>
   );
 }

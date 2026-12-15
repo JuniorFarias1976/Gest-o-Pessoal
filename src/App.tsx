@@ -31,8 +31,10 @@ import { ExecutiveCashflowChart } from './components/ExecutiveCashflowChart';
 import { HistoryView } from './components/HistoryView';
 import { LoginScreen } from './components/LoginScreen';
 import { ObligationModal } from './components/ObligationModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PaymentModal } from './components/PaymentModal';
 import { PaymentPlanView } from './components/PaymentPlanView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   changeOwnPassword,
   createAdminUserApi,
@@ -104,6 +106,7 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
 
   const [appConfig, setAppConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
@@ -136,11 +139,21 @@ export default function App() {
   const activeEnvironment: EnvironmentTheme = themeOverride ?? appConfig.environmentTheme;
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', activeEnvironment === 'executive');
+    const isExecutive = activeEnvironment === 'executive';
+    document.documentElement.classList.toggle('dark', isExecutive);
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', isExecutive ? '#0b101b' : '#f8fafc');
+    }
   }, [activeEnvironment]);
+
+  useEffect(() => {
+    document.title = `${appConfig.appName} — Gestão de Prestações, Cartões e Plano de Pagamentos`;
+  }, [appConfig.appName]);
 
   const refreshAuthStatus = async () => {
     setStatusLoading(true);
+    setStatusError(null);
     try {
       const status = await fetchAuthStatus();
       setNeedsAdminSetup(status.needsAdminSetup);
@@ -150,6 +163,12 @@ export default function App() {
         appSubtitle: status.appSubtitle ?? prev.appSubtitle,
         environmentTheme: status.environmentTheme ?? prev.environmentTheme,
       }));
+    } catch (error) {
+      setStatusError(
+        error instanceof Error
+          ? error.message
+          : 'Não foi possível contactar o servidor de autenticação.',
+      );
     } finally {
       setStatusLoading(false);
     }
@@ -285,6 +304,8 @@ export default function App() {
         onChangeEnvironment={(env) => setThemeOverride(env)}
         needsAdminSetup={needsAdminSetup}
         statusLoading={statusLoading}
+        statusError={statusError}
+        onRetryStatus={() => void refreshAuthStatus()}
         onAuthenticated={handleAuthenticated}
       />
     );
@@ -564,8 +585,9 @@ export default function App() {
           )}
         </nav>
 
-        {/* Environment Switcher inside Sidebar (kept out of top header) */}
-        <div className="px-3 pb-2">
+        {/* Install & Environment Controls inside Sidebar (kept out of top header) */}
+        <div className="px-3 pb-2 space-y-2">
+          <PWAInstallButton variant="sidebar" />
           <div className="p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg grid grid-cols-2 gap-1">
             <button
               type="button"
@@ -1267,6 +1289,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

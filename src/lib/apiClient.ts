@@ -67,6 +67,11 @@ async function apiRequest<T>(
   const res = await fetch(url, { ...options, headers });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
+    if (res.status === 404 && !data.error) {
+      throw new Error(
+        'Serviço de autenticação indisponível (404). Recarregue a página ou abra a aplicação a partir do ambiente principal.',
+      );
+    }
     throw new Error(data.error || `Erro na comunicação (${res.status}).`);
   }
   return data;
