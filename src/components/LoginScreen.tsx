@@ -1,6 +1,5 @@
 import {
   BellRing,
-  Building2,
   CalendarClock,
   CreditCard,
   Dumbbell,
@@ -9,7 +8,6 @@ import {
   KeyRound,
   Lock,
   Smartphone,
-  Sun,
   UserCheck,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
@@ -18,15 +16,11 @@ import {
   loginWithCredentials,
   type AuthSessionResponse,
 } from '../lib/apiClient';
-import type { EnvironmentTheme } from '../types/finance';
 import { OfflineIndicator } from './OfflineIndicator';
-import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginScreenProps {
   appName: string;
   appSubtitle: string;
-  environmentTheme: EnvironmentTheme;
-  onChangeEnvironment: (env: EnvironmentTheme) => void;
   needsAdminSetup: boolean;
   statusLoading: boolean;
   statusError: string | null;
@@ -37,8 +31,6 @@ interface LoginScreenProps {
 export function LoginScreen({
   appName,
   appSubtitle,
-  environmentTheme,
-  onChangeEnvironment,
   needsAdminSetup,
   statusLoading,
   statusError,
@@ -383,36 +375,6 @@ export function LoginScreen({
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] py-4 px-6">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <span>{appName} · Controlo de Prestações e Plano de Pagamentos</span>
-
-          <div className="flex items-center gap-3 flex-wrap">
-            <PWAInstallButton variant="compact" />
-            <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg">
-              <button
-                type="button"
-                onClick={() => onChangeEnvironment('executive')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  environmentTheme === 'executive'
-                    ? 'bg-slate-900 dark:bg-teal-600 text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                <Building2 className="w-3 h-3" />
-                Profissional
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeEnvironment('classic')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  environmentTheme === 'classic'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                <Sun className="w-3 h-3" />
-                Clássico
-              </button>
-            </div>
-          </div>
         </div>
       </footer>
       <OfflineIndicator />

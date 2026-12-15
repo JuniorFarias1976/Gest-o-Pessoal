@@ -1,0 +1,959 @@
+import {
+  DEFAULT_APP_CONFIG,
+  type AppConfig,
+  type AuthUser,
+  type CurrencyCode,
+  type EnvironmentTheme,
+  type Obligation,
+  type ObligationCategory,
+  type ObligationKind,
+  type ObligationStatus,
+  type PaymentRecord,
+  type PayoffStrategy,
+  type UserPlanSettings,
+  type UserRole,
+} from '../types/finance';
+import type {
+  AuthSessionResponse,
+  AuthStatusResponse,
+  ObligationDraftInput,
+  WorkspaceResponse,
+} from './apiClient';
+
+interface StoredAccount {
+  id: string;
+  username: string;
+  usernameLower: string;
+  displayName: string;
+  role: UserRole;
+  isActive: boolean;
+  passwordSalt: string;
+  passwordHash: string;
+  tokenVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface LocalStoreData {
+  appConfig: AppConfig;
+  accounts: StoredAccount[];
+  settingsByUser: Record<string, UserPlanSettings>;
+  obligations: Obligation[];
+  payments: PaymentRecord[];
+}
+
+const STORAGE_KEY = 'gp_standalone_store_v1';
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{2,40}$/;
+const DATE_REGEX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const VALID_CATEGORIES: ObligationCategory[] = ['cards', 'gym', 'telecom', 'financing', 'other'];
+const VALID_KINDS: ObligationKind[] = ['installment', 'card_debt', 'recurring'];
+const VALID_STATUSES: ObligationStatus[] = ['active', 'paid_off', 'paused'];
+const VALID_STRATEGIES: PayoffStrategy[] = ['avalanche', 'snowball', 'due_date'];
+const VALID_CURRENCIES: CurrencyCode[] = ['EUR', 'BRL', 'USD'];
+const VALID_THEMES: EnvironmentTheme[] = ['classic', 'executive'];
+
+// Session tokens stay strictly in memory so every startup shows the LoginScreen first
+const activeTokens = new Map<string, { userId: string; tokenVersion: number; expiresAt: number }>();
+
+function randomHex(bytes: number): string {
+  const arr = new Uint8Array(bytes);
+  window.crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function makeId(prefix: string): string {
+  const uuid =
+    typeof window.crypto.randomUUID === 'function'
+      ? window.crypto.randomUUID().replace(/-/g, '')
+      : randomHex(16);
+  return `${prefix}_${uuid}`;
+}
+
+function bytesToHex(buf: ArrayBuffer): string {
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.length % 2 === 0 ? hex : `0${hex}`;
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function hashPassword(password: string, existingSalt?: string): Promise<{ salt: string; hash: string }> {
+  const salt = existingSalt || randomHex(16);
+  const encoder = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
+  const derived = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: hexToBytes(salt) as BufferSource,
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256,
+  );
+  return { salt, hash: bytesToHex(derived) };
+}
+
+async function verifyPassword(password: string, salt: string, expectedHash: string): Promise<boolean> {
+  const { hash } = await hashPassword(password, salt);
+  return timingSafeEqualHex(hash, expectedHash);
+}
+
+function defaultAppConfig(): AppConfig {
+  return {
+    ...DEFAULT_APP_CONFIG,
+    updatedBy: 'system',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function readLocalStore(): LocalStoreData {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      const initial: LocalStoreData = {
+        appConfig: defaultAppConfig(),
+        accounts: [],
+        settingsByUser: {},
+        obligations: [],
+        payments: [],
+      };
+      writeLocalStore(initial);
+      return initial;
+    }
+    const parsed = JSON.parse(raw) as Partial<LocalStoreData>;
+    return {
+      appConfig: {
+        ...defaultAppConfig(),
+        ...(parsed.appConfig ?? {}),
+        environmentTheme: VALID_THEMES.includes(parsed.appConfig?.environmentTheme as EnvironmentTheme)
+          ? (parsed.appConfig!.environmentTheme as EnvironmentTheme)
+          : 'executive',
+      },
+      accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+      settingsByUser: parsed.settingsByUser ?? {},
+      obligations: Array.isArray(parsed.obligations) ? parsed.obligations : [],
+      payments: Array.isArray(parsed.payments) ? parsed.payments : [],
+    };
+  } catch {
+    return {
+      appConfig: defaultAppConfig(),
+      accounts: [],
+      settingsByUser: {},
+      obligations: [],
+      payments: [],
+    };
+  }
+}
+
+function writeLocalStore(data: LocalStoreData): void {
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+}
+
+function clampString(val: unknown, maxLen: number): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, maxLen);
+}
+
+function clampNumber(val: unknown, min: number, max: number): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return min;
+  return Math.min(max, Math.max(min, num));
+}
+
+function todayISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function addDaysISO(baseISO: string, days: number): string {
+  const [y, m, d] = baseISO.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + days);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function addMonthsISO(baseISO: string, monthsToAdd: number): string {
+  const [y, m, d] = baseISO.split('-').map(Number);
+  const first = new Date(y, m - 1 + monthsToAdd, 1);
+  const lastDay = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  const clamped = Math.min(d, lastDay);
+  const res = new Date(first.getFullYear(), first.getMonth(), clamped);
+  return `${res.getFullYear()}-${String(res.getMonth() + 1).padStart(2, '0')}-${String(res.getDate()).padStart(2, '0')}`;
+}
+
+function toPublicAccount(account: StoredAccount): AuthUser {
+  return {
+    id: account.id,
+    username: account.username,
+    displayName: account.displayName,
+    role: account.role,
+    isActive: account.isActive,
+    createdAt: account.createdAt,
+    updatedAt: account.updatedAt,
+  };
+}
+
+function getOrCreateUserSettings(store: LocalStoreData, userId: string): UserPlanSettings {
+  if (!store.settingsByUser[userId]) {
+    store.settingsByUser[userId] = {
+      ownerId: userId,
+      monthlyBudget: store.appConfig.defaultMonthlyBudget,
+      payoffStrategy: store.appConfig.defaultPayoffStrategy,
+      defaultAlertDays: store.appConfig.defaultAlertDays,
+      currency: store.appConfig.defaultCurrency,
+      updatedAt: new Date().toISOString(),
+    };
+    writeLocalStore(store);
+  }
+  return store.settingsByUser[userId];
+}
+
+function issueToken(account: StoredAccount): string {
+  const token = `loc_${randomHex(24)}`;
+  activeTokens.set(token, {
+    userId: account.id,
+    tokenVersion: account.tokenVersion,
+    expiresAt: Date.now() + TOKEN_TTL_MS,
+  });
+  return token;
+}
+
+function requireAuth(store: LocalStoreData, token: string): StoredAccount {
+  const claims = activeTokens.get(token);
+  if (!claims || Date.now() > claims.expiresAt) {
+    activeTokens.delete(token);
+    throw new Error('Sessão expirada ou inválida. Inicie sessão novamente.');
+  }
+  const account = store.accounts.find((a) => a.id === claims.userId);
+  if (!account || account.tokenVersion !== claims.tokenVersion || !account.isActive) {
+    throw new Error('Conta inativa ou sessão revogada.');
+  }
+  return account;
+}
+
+function requireAdmin(account: StoredAccount): void {
+  if (account.role !== 'admin') {
+    throw new Error('Acesso reservado a administradores.');
+  }
+}
+
+export const localFallbackStore = {
+  getAuthStatus(): AuthStatusResponse {
+    const store = readLocalStore();
+    const hasAdmin = store.accounts.some((a) => a.role === 'admin');
+    return {
+      needsAdminSetup: !hasAdmin,
+      appName: store.appConfig.appName,
+      appSubtitle: store.appConfig.appSubtitle,
+      environmentTheme: store.appConfig.environmentTheme,
+    };
+  },
+
+  async bootstrapAdmin(payload: {
+    username: string;
+    password: string;
+    displayName?: string;
+  }): Promise<AuthSessionResponse> {
+    const store = readLocalStore();
+    if (store.accounts.some((a) => a.role === 'admin')) {
+      throw new Error('O administrador inicial já foi configurado.');
+    }
+    const username = clampString(payload.username || 'Admin', 40);
+    const password = typeof payload.password === 'string' ? payload.password : '';
+    const displayName = clampString(payload.displayName || 'Administrador', 80);
+
+    if (!USERNAME_REGEX.test(username)) {
+      throw new Error('Nome de utilizador inválido (2-40 caracteres alfanuméricos, _ . -).');
+    }
+    if (password.length < 4 || password.length > 100) {
+      throw new Error('A palavra-passe deve ter entre 4 e 100 caracteres.');
+    }
+
+    const now = new Date().toISOString();
+    const { salt, hash } = await hashPassword(password);
+    const adminAcc: StoredAccount = {
+      id: makeId('usr'),
+      username,
+      usernameLower: username.toLowerCase(),
+      displayName: displayName || 'Administrador',
+      role: 'admin',
+      isActive: true,
+      passwordSalt: salt,
+      passwordHash: hash,
+      tokenVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.accounts.push(adminAcc);
+    const settings = getOrCreateUserSettings(store, adminAcc.id);
+    writeLocalStore(store);
+
+    return {
+      token: issueToken(adminAcc),
+      user: toPublicAccount(adminAcc),
+      appConfig: store.appConfig,
+      settings,
+    };
+  },
+
+  async login(payload: { username: string; password: string }): Promise<AuthSessionResponse> {
+    const store = readLocalStore();
+    const username = clampString(payload.username, 40).toLowerCase();
+    const password = typeof payload.password === 'string' ? payload.password : '';
+
+    if (!username || !password) {
+      throw new Error('Introduza o utilizador e a palavra-passe.');
+    }
+
+    const account = store.accounts.find((a) => a.usernameLower === username);
+    if (!account || !(await verifyPassword(password, account.passwordSalt, account.passwordHash))) {
+      throw new Error('Utilizador ou palavra-passe incorretos.');
+    }
+
+    if (!account.isActive) {
+      throw new Error('Esta conta foi desativada pelo administrador.');
+    }
+
+    const settings = getOrCreateUserSettings(store, account.id);
+    return {
+      token: issueToken(account),
+      user: toPublicAccount(account),
+      appConfig: store.appConfig,
+      settings,
+    };
+  },
+
+  getWorkspace(token: string): WorkspaceResponse {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const settings = getOrCreateUserSettings(store, user.id);
+    const obligations = store.obligations
+      .filter((o) => o.ownerId === user.id)
+      .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
+    const payments = store.payments
+      .filter((p) => p.ownerId === user.id)
+      .sort((a, b) => b.paidDate.localeCompare(a.paidDate));
+
+    return {
+      user: toPublicAccount(user),
+      appConfig: store.appConfig,
+      settings,
+      obligations,
+      payments,
+    };
+  },
+
+  async changePassword(
+    token: string,
+    payload: { currentPassword: string; newPassword: string },
+  ): Promise<{ token: string; user: AuthUser }> {
+    const store = readLocalStore();
+    const caller = requireAuth(store, token);
+    if (payload.newPassword.length < 4 || payload.newPassword.length > 100) {
+      throw new Error('A nova palavra-passe deve ter entre 4 e 100 caracteres.');
+    }
+    const account = store.accounts.find((a) => a.id === caller.id);
+    if (!account || !(await verifyPassword(payload.currentPassword, account.passwordSalt, account.passwordHash))) {
+      throw new Error('Palavra-passe atual incorreta.');
+    }
+    const { salt, hash } = await hashPassword(payload.newPassword);
+    account.passwordSalt = salt;
+    account.passwordHash = hash;
+    account.tokenVersion += 1;
+    account.updatedAt = new Date().toISOString();
+    writeLocalStore(store);
+
+    return { token: issueToken(account), user: toPublicAccount(account) };
+  },
+
+  saveSettings(
+    token: string,
+    updates: {
+      monthlyBudget: number;
+      payoffStrategy: PayoffStrategy;
+      defaultAlertDays: number;
+      currency: CurrencyCode;
+    },
+  ): { settings: UserPlanSettings } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const current = getOrCreateUserSettings(store, user.id);
+
+    const updated: UserPlanSettings = {
+      ownerId: user.id,
+      monthlyBudget: clampNumber(updates.monthlyBudget, 0, 10000000),
+      payoffStrategy: VALID_STRATEGIES.includes(updates.payoffStrategy)
+        ? updates.payoffStrategy
+        : current.payoffStrategy,
+      defaultAlertDays: Math.round(clampNumber(updates.defaultAlertDays, 0, 60)),
+      currency: VALID_CURRENCIES.includes(updates.currency) ? updates.currency : current.currency,
+      updatedAt: new Date().toISOString(),
+    };
+
+    store.settingsByUser[user.id] = updated;
+    writeLocalStore(store);
+    return { settings: updated };
+  },
+
+  createObligation(token: string, draft: ObligationDraftInput): { obligation: Obligation } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const now = new Date().toISOString();
+
+    const title = clampString(draft.title, 100);
+    if (!title) {
+      throw new Error('Indique o nome do compromisso.');
+    }
+
+    const ob: Obligation = {
+      id: makeId('ob'),
+      ownerId: user.id,
+      title,
+      provider: clampString(draft.provider, 80),
+      category: VALID_CATEGORIES.includes(draft.category) ? draft.category : 'cards',
+      kind: VALID_KINDS.includes(draft.kind) ? draft.kind : 'installment',
+      installmentAmount: clampNumber(draft.installmentAmount, 0.01, 10000000),
+      totalAmount: clampNumber(draft.totalAmount, 0, 100000000),
+      remainingAmount: clampNumber(draft.remainingAmount, 0, 100000000),
+      totalInstallments: Math.round(clampNumber(draft.totalInstallments, 0, 600)),
+      paidInstallments: Math.round(clampNumber(draft.paidInstallments, 0, 600)),
+      interestRateMonthly: clampNumber(draft.interestRateMonthly, 0, 100),
+      nextDueDate: DATE_REGEX.test(draft.nextDueDate) ? draft.nextDueDate : todayISO(),
+      alertDaysBefore: Math.round(clampNumber(draft.alertDaysBefore, 0, 60)),
+      status: VALID_STATUSES.includes(draft.status) ? draft.status : 'active',
+      notes: clampString(draft.notes, 300),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.obligations.push(ob);
+    writeLocalStore(store);
+    return { obligation: ob };
+  },
+
+  updateObligation(token: string, id: string, draft: ObligationDraftInput): { obligation: Obligation } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const ob = store.obligations.find((o) => o.id === id && o.ownerId === user.id);
+    if (!ob) {
+      throw new Error('Compromisso não encontrado.');
+    }
+    if (ob.status === 'paid_off') {
+      throw new Error('Compromisso já quitado não pode ser alterado.');
+    }
+    const title = clampString(draft.title, 100);
+    if (!title) {
+      throw new Error('Indique o nome do compromisso.');
+    }
+
+    ob.title = title;
+    ob.provider = clampString(draft.provider, 80);
+    ob.category = VALID_CATEGORIES.includes(draft.category) ? draft.category : ob.category;
+    ob.kind = VALID_KINDS.includes(draft.kind) ? draft.kind : ob.kind;
+    ob.installmentAmount = clampNumber(draft.installmentAmount, 0.01, 10000000);
+    ob.totalAmount = clampNumber(draft.totalAmount, 0, 100000000);
+    ob.remainingAmount = clampNumber(draft.remainingAmount, 0, 100000000);
+    ob.totalInstallments = Math.round(clampNumber(draft.totalInstallments, 0, 600));
+    ob.paidInstallments = Math.round(clampNumber(draft.paidInstallments, 0, 600));
+    ob.interestRateMonthly = clampNumber(draft.interestRateMonthly, 0, 100);
+    ob.nextDueDate = DATE_REGEX.test(draft.nextDueDate) ? draft.nextDueDate : ob.nextDueDate;
+    ob.alertDaysBefore = Math.round(clampNumber(draft.alertDaysBefore, 0, 60));
+    ob.status = VALID_STATUSES.includes(draft.status) ? draft.status : ob.status;
+    ob.notes = clampString(draft.notes, 300);
+    ob.updatedAt = new Date().toISOString();
+
+    writeLocalStore(store);
+    return { obligation: ob };
+  },
+
+  deleteObligation(token: string, id: string): { ok: boolean } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const prevLen = store.obligations.length;
+    store.obligations = store.obligations.filter((o) => !(o.id === id && o.ownerId === user.id));
+    if (store.obligations.length === prevLen) {
+      throw new Error('Compromisso não encontrado.');
+    }
+    writeLocalStore(store);
+    return { ok: true };
+  },
+
+  payObligation(
+    token: string,
+    id: string,
+    options: { amount: number; paidDate: string; note: string; advanceDueDate: boolean },
+  ): { obligation: Obligation; payment: PaymentRecord } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const ob = store.obligations.find((o) => o.id === id && o.ownerId === user.id);
+    if (!ob) {
+      throw new Error('Compromisso não encontrado.');
+    }
+    if (ob.status === 'paid_off') {
+      throw new Error('Este compromisso já foi quitado.');
+    }
+
+    const amount = clampNumber(options.amount, 0.01, 10000000);
+    const paidDate = DATE_REGEX.test(options.paidDate) ? options.paidDate : todayISO();
+    const note = clampString(options.note, 200);
+    const now = new Date().toISOString();
+
+    ob.paidInstallments = Math.min(600, ob.paidInstallments + 1);
+    if (options.advanceDueDate) {
+      ob.nextDueDate = addMonthsISO(ob.nextDueDate, 1);
+    }
+
+    if (ob.kind === 'recurring') {
+      ob.remainingAmount = ob.installmentAmount;
+      ob.status = 'active';
+    } else if (ob.kind === 'installment') {
+      ob.remainingAmount = Math.max(0, Number((ob.remainingAmount - amount).toFixed(2)));
+      const reachedAll = ob.totalInstallments > 0 && ob.paidInstallments >= ob.totalInstallments;
+      if (ob.remainingAmount <= 0.01 || reachedAll) {
+        ob.remainingAmount = 0;
+        ob.status = 'paid_off';
+      }
+    } else {
+      ob.remainingAmount = Math.max(0, Number((ob.remainingAmount - amount).toFixed(2)));
+      if (ob.remainingAmount <= 0.01) {
+        ob.remainingAmount = 0;
+        ob.status = 'paid_off';
+      }
+    }
+    ob.updatedAt = now;
+
+    const payment: PaymentRecord = {
+      id: makeId('pay'),
+      ownerId: user.id,
+      obligationId: ob.id,
+      obligationTitle: ob.title,
+      category: ob.category,
+      amount,
+      paidDate,
+      installmentNumber: ob.kind === 'card_debt' ? 0 : ob.paidInstallments,
+      note,
+      createdAt: now,
+    };
+
+    store.payments.push(payment);
+    writeLocalStore(store);
+    return { obligation: ob, payment };
+  },
+
+  seedSamples(token: string): { obligations: Obligation[] } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    if (!store.appConfig.allowSampleDataButton) {
+      throw new Error('Exemplos iniciais desativados pelo administrador.');
+    }
+    const today = todayISO();
+    const now = new Date().toISOString();
+
+    const samples: Omit<Obligation, 'id' | 'createdAt' | 'updatedAt'>[] = [
+      {
+        ownerId: user.id,
+        title: 'Cartão Visa Gold',
+        provider: 'Millennium BCP',
+        category: 'cards',
+        kind: 'card_debt',
+        installmentAmount: 145,
+        totalAmount: 1850,
+        remainingAmount: 1420,
+        totalInstallments: 0,
+        paidInstallments: 3,
+        interestRateMonthly: 1.9,
+        nextDueDate: addDaysISO(today, 2),
+        alertDaysBefore: 5,
+        status: 'active',
+        notes: 'Fatura parcelada e saldo rotativo a amortizar com prioridade.',
+      },
+      {
+        ownerId: user.id,
+        title: 'Cartão Universo 12x',
+        provider: 'Banco CTT / Universo',
+        category: 'cards',
+        kind: 'installment',
+        installmentAmount: 78.5,
+        totalAmount: 942,
+        remainingAmount: 549.5,
+        totalInstallments: 12,
+        paidInstallments: 5,
+        interestRateMonthly: 0.8,
+        nextDueDate: addDaysISO(today, 9),
+        alertDaysBefore: 5,
+        status: 'active',
+        notes: 'Compra de eletrodoméstico parcelada no cartão.',
+      },
+      {
+        ownerId: user.id,
+        title: 'Mensalidade Ginásio Premium',
+        provider: 'Solinca Health & Fitness',
+        category: 'gym',
+        kind: 'recurring',
+        installmentAmount: 49.9,
+        totalAmount: 49.9,
+        remainingAmount: 49.9,
+        totalInstallments: 0,
+        paidInstallments: 8,
+        interestRateMonthly: 0,
+        nextDueDate: addDaysISO(today, -1),
+        alertDaysBefore: 5,
+        status: 'active',
+        notes: 'Débito mensal de acesso livre + aulas de grupo.',
+      },
+      {
+        ownerId: user.id,
+        title: 'Pacote Fibra 1Gbps + Telemóvel',
+        provider: 'NOS Telecomunicações',
+        category: 'telecom',
+        kind: 'recurring',
+        installmentAmount: 62.4,
+        totalAmount: 62.4,
+        remainingAmount: 62.4,
+        totalInstallments: 0,
+        paidInstallments: 11,
+        interestRateMonthly: 0,
+        nextDueDate: addDaysISO(today, 4),
+        alertDaysBefore: 5,
+        status: 'active',
+        notes: 'Internet casa, TV e dois cartões móveis.',
+      },
+      {
+        ownerId: user.id,
+        title: 'Financiamento Portátil Trabalho',
+        provider: 'Cofidis Portugal',
+        category: 'financing',
+        kind: 'installment',
+        installmentAmount: 95,
+        totalAmount: 1710,
+        remainingAmount: 760,
+        totalInstallments: 18,
+        paidInstallments: 10,
+        interestRateMonthly: 1.1,
+        nextDueDate: addDaysISO(today, 14),
+        alertDaysBefore: 7,
+        status: 'active',
+        notes: 'Prestação mensal fixa até agosto.',
+      },
+      {
+        ownerId: user.id,
+        title: 'Seguro Automóvel Anual (4x)',
+        provider: 'Fidelidade Seguros',
+        category: 'other',
+        kind: 'installment',
+        installmentAmount: 112,
+        totalAmount: 448,
+        remainingAmount: 224,
+        totalInstallments: 4,
+        paidInstallments: 2,
+        interestRateMonthly: 0,
+        nextDueDate: addDaysISO(today, 21),
+        alertDaysBefore: 7,
+        status: 'active',
+        notes: 'Pagamento trimestral em 4 prestações sem juros.',
+      },
+    ];
+
+    const created: Obligation[] = samples.map((s) => ({
+      ...s,
+      id: makeId('ob'),
+      createdAt: now,
+      updatedAt: now,
+    }));
+
+    store.obligations.push(...created);
+    writeLocalStore(store);
+    return { obligations: created };
+  },
+
+  deletePayment(token: string, id: string): { ok: boolean } {
+    const store = readLocalStore();
+    const user = requireAuth(store, token);
+    const prevLen = store.payments.length;
+    store.payments = store.payments.filter((p) => !(p.id === id && p.ownerId === user.id));
+    if (store.payments.length === prevLen) {
+      throw new Error('Registo de pagamento não encontrado.');
+    }
+    writeLocalStore(store);
+    return { ok: true };
+  },
+
+  getAdminUsers(token: string): { users: AuthUser[] } {
+    const store = readLocalStore();
+    const caller = requireAuth(store, token);
+    requireAdmin(caller);
+    const users = store.accounts.map(toPublicAccount).sort((a, b) => {
+      if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    });
+    return { users };
+  },
+
+  async createAdminUser(
+    token: string,
+    payload: {
+      username: string;
+      displayName: string;
+      password: string;
+      role: UserRole;
+      isActive: boolean;
+    },
+  ): Promise<{ user: AuthUser }> {
+    const store = readLocalStore();
+    const caller = requireAuth(store, token);
+    requireAdmin(caller);
+
+    const username = clampString(payload.username, 40);
+    const displayName = clampString(payload.displayName, 80) || username;
+    const password = typeof payload.password === 'string' ? payload.password : '';
+    const role: UserRole = payload.role === 'admin' ? 'admin' : 'user';
+    const isActive = payload.isActive !== false;
+
+    if (!USERNAME_REGEX.test(username)) {
+      throw new Error('Nome de utilizador inválido (use 2-40 letras, números, _ . -).');
+    }
+    if (password.length < 4 || password.length > 100) {
+      throw new Error('A palavra-passe inicial deve ter entre 4 e 100 caracteres.');
+    }
+    const usernameLower = username.toLowerCase();
+    if (store.accounts.some((a) => a.usernameLower === usernameLower)) {
+      throw new Error('Já existe uma conta com este nome de utilizador.');
+    }
+
+    const now = new Date().toISOString();
+    const { salt, hash } = await hashPassword(password);
+    const newAccount: StoredAccount = {
+      id: makeId('usr'),
+      username,
+      usernameLower,
+      displayName,
+      role,
+      isActive,
+      passwordSalt: salt,
+      passwordHash: hash,
+      tokenVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    store.accounts.push(newAccount);
+    getOrCreateUserSettings(store, newAccount.id);
+    writeLocalStore(store);
+
+    return { user: toPublicAccount(newAccount) };
+  },
+
+  async updateAdminUser(
+    token: string,
+    id: string,
+    payload: {
+      username?: string;
+      displayName?: string;
+      password?: string;
+      role?: UserRole;
+      isActive?: boolean;
+    },
+  ): Promise<{ user: AuthUser }> {
+    const store = readLocalStore();
+    const caller = requireAuth(store, token);
+    requireAdmin(caller);
+
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      throw new Error('Conta não encontrada.');
+    }
+
+    const nextRole: UserRole =
+      payload.role === 'admin' ? 'admin' : payload.role === 'user' ? 'user' : target.role;
+    const nextActive = typeof payload.isActive === 'boolean' ? payload.isActive : target.isActive;
+
+    const activeAdmins = store.accounts.filter((a) => a.role === 'admin' && a.isActive);
+    const wouldRemoveLastAdmin =
+      target.role === 'admin' &&
+      target.isActive &&
+      (nextRole !== 'admin' || !nextActive) &&
+      activeAdmins.length <= 1;
+
+    if (wouldRemoveLastAdmin) {
+      throw new Error('Deve existir pelo menos um administrador ativo no sistema.');
+    }
+
+    if (typeof payload.displayName === 'string' && payload.displayName.trim()) {
+      target.displayName = clampString(payload.displayName, 80);
+    }
+
+    if (typeof payload.username === 'string' && payload.username.trim()) {
+      const nextUsername = clampString(payload.username, 40);
+      if (!USERNAME_REGEX.test(nextUsername)) {
+        throw new Error('Nome de utilizador inválido.');
+      }
+      const lower = nextUsername.toLowerCase();
+      if (store.accounts.some((a) => a.id !== target.id && a.usernameLower === lower)) {
+        throw new Error('Já existe outro utilizador com esse nome.');
+      }
+      target.username = nextUsername;
+      target.usernameLower = lower;
+    }
+
+    if (typeof payload.password === 'string' && payload.password.length > 0) {
+      if (payload.password.length < 4 || payload.password.length > 100) {
+        throw new Error('A palavra-passe deve ter entre 4 e 100 caracteres.');
+      }
+      const { salt, hash } = await hashPassword(payload.password);
+      target.passwordSalt = salt;
+      target.passwordHash = hash;
+      target.tokenVersion += 1;
+    }
+
+    if (target.role !== nextRole || target.isActive !== nextActive) {
+      target.tokenVersion += 1;
+    }
+
+    target.role = nextRole;
+    target.isActive = nextActive;
+    target.updatedAt = new Date().toISOString();
+    writeLocalStore(store);
+
+    return { user: toPublicAccount(target) };
+  },
+
+  deleteAdminUser(token: string, id: string): { ok: boolean } {
+    const store = readLocalStore();
+    const caller = requireAuth(store, token);
+    requireAdmin(caller);
+
+    if (id === caller.id) {
+      throw new Error('Não pode eliminar a sua própria conta ativa.');
+    }
+    const target = store.accounts.find((a) => a.id === id);
+    if (!target) {
+      throw new Error('Conta não encontrada.');
+    }
+    const activeAdmins = store.accounts.filter((a) => a.role === 'admin' && a.isActive);
+    if (target.role === 'admin' && target.isActive && activeAdmins.length <= 1) {
+      throw new Error('Não é possível eliminar o único administrador ativo.');
+    }
+
+    store.accounts = store.accounts.filter((a) => a.id !== target.id);
+    store.obligations = store.obligations.filter((o) => o.ownerId !== target.id);
+    store.payments = store.payments.filter((p) => p.ownerId !== target.id);
+    delete store.settingsByUser[target.id];
+    writeLocalStore(store);
+    return { ok: true };
+  },
+
+  async updateAdminCredentials(
+    token: string,
+    payload: {
+      currentPassword: string;
+      newUsername: string;
+      newPassword?: string;
+      displayName?: string;
+    },
+  ): Promise<{ token: string; user: AuthUser }> {
+    const store = readLocalStore();
+    const caller = requireAuth(store, token);
+    requireAdmin(caller);
+
+    const admin = store.accounts.find((a) => a.id === caller.id);
+    if (!admin) {
+      throw new Error('Administrador não encontrado.');
+    }
+
+    if (!(await verifyPassword(payload.currentPassword, admin.passwordSalt, admin.passwordHash))) {
+      throw new Error('Palavra-passe atual incorreta.');
+    }
+
+    const newUsername = clampString(payload.newUsername || admin.username, 40);
+    if (!USERNAME_REGEX.test(newUsername)) {
+      throw new Error('Novo nome de utilizador inválido (2-40 caracteres, sem espaços).');
+    }
+    const lower = newUsername.toLowerCase();
+    if (store.accounts.some((a) => a.id !== admin.id && a.usernameLower === lower)) {
+      throw new Error('Esse nome de utilizador já está em uso.');
+    }
+
+    const newPassword = typeof payload.newPassword === 'string' ? payload.newPassword : '';
+    if (newPassword.length > 0) {
+      if (newPassword.length < 4 || newPassword.length > 100) {
+        throw new Error('A nova palavra-passe deve ter entre 4 e 100 caracteres.');
+      }
+      const { salt, hash } = await hashPassword(newPassword);
+      admin.passwordSalt = salt;
+      admin.passwordHash = hash;
+    }
+
+    if (typeof payload.displayName === 'string' && payload.displayName.trim()) {
+      admin.displayName = clampString(payload.displayName, 80);
+    }
+
+    admin.username = newUsername;
+    admin.usernameLower = lower;
+    admin.tokenVersion += 1;
+    admin.updatedAt = new Date().toISOString();
+    writeLocalStore(store);
+
+    return { token: issueToken(admin), user: toPublicAccount(admin) };
+  },
+
+  updateAppConfig(token: string, config: AppConfig): { appConfig: AppConfig } {
+    const store = readLocalStore();
+    const caller = requireAuth(store, token);
+    requireAdmin(caller);
+
+    const rawCats = Array.isArray(config.enabledCategories) ? config.enabledCategories : [];
+    const filteredCats = rawCats.filter((c): c is ObligationCategory =>
+      VALID_CATEGORIES.includes(c),
+    );
+
+    const updated: AppConfig = {
+      appName: clampString(config.appName, 60) || 'Gestão Pessoal',
+      appSubtitle: clampString(config.appSubtitle, 140),
+      environmentTheme: VALID_THEMES.includes(config.environmentTheme)
+        ? config.environmentTheme
+        : store.appConfig.environmentTheme,
+      defaultCurrency: VALID_CURRENCIES.includes(config.defaultCurrency)
+        ? config.defaultCurrency
+        : store.appConfig.defaultCurrency,
+      defaultAlertDays: Math.round(clampNumber(config.defaultAlertDays, 0, 60)),
+      defaultPayoffStrategy: VALID_STRATEGIES.includes(config.defaultPayoffStrategy)
+        ? config.defaultPayoffStrategy
+        : store.appConfig.defaultPayoffStrategy,
+      defaultMonthlyBudget: clampNumber(config.defaultMonthlyBudget, 0, 10000000),
+      allowSampleDataButton: Boolean(config.allowSampleDataButton),
+      enabledCategories: filteredCats.length > 0 ? filteredCats.slice(0, 5) : ['cards'],
+      maintenanceNotice: clampString(config.maintenanceNotice, 240),
+      updatedBy: caller.id,
+      updatedAt: new Date().toISOString(),
+    };
+
+    store.appConfig = updated;
+    writeLocalStore(store);
+    return { appConfig: updated };
+  },
+};

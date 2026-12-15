@@ -12,6 +12,8 @@ import type {
   UserRole,
 } from '../types/finance';
 
+import { localFallbackStore } from './localFallbackStore';
+
 export interface AuthStatusResponse {
   needsAdminSetup: boolean;
   appName: string;
@@ -51,6 +53,24 @@ export interface ObligationDraftInput {
   notes: string;
 }
 
+type BackendMode = 'unknown' | 'server' | 'local';
+let backendMode: BackendMode = 'unknown';
+
+class StaticBackendUnavailableError extends Error {
+  constructor() {
+    super('STATIC_BACKEND_UNAVAILABLE');
+  }
+}
+
+function isJsonResponse(res: Response): boolean {
+  const ct = res.headers.get('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
+}
+
+async function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function apiRequest<T>(
   url: string,
   options: RequestInit = {},
@@ -64,52 +84,130 @@ async function apiRequest<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(url, { ...options, headers });
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  let res: Response;
+  try {
+    res = await fetch(url, { cache: 'no-store', ...options, headers });
+  } catch {
+    throw new StaticBackendUnavailableError();
+  }
+
+  const jsonContent = isJsonResponse(res);
+  const data = jsonContent
+    ? ((await res.json().catch(() => null)) as ({ error?: string } & T) | null)
+    : null;
+
+  // Non-JSON 404 or HTML fallback means static hosting (no Express server at this origin)
+  if (res.status === 404 && !data?.error) {
+    throw new StaticBackendUnavailableError();
+  }
+  if (!jsonContent || data === null) {
+    throw new StaticBackendUnavailableError();
+  }
+
   if (!res.ok) {
-    if (res.status === 404 && !data.error) {
-      throw new Error(
-        'Serviço de autenticação indisponível (404). Recarregue a página ou abra a aplicação a partir do ambiente principal.',
-      );
-    }
     throw new Error(data.error || `Erro na comunicação (${res.status}).`);
   }
   return data;
 }
 
-export function fetchAuthStatus(): Promise<AuthStatusResponse> {
-  return apiRequest<AuthStatusResponse>('/api/auth/status');
+export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  backendMode = 'unknown';
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch('/api/auth/status', { cache: 'no-store' });
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+        await sleep(600);
+        continue;
+      }
+      if (!isJsonResponse(res)) {
+        backendMode = 'local';
+        return localFallbackStore.getAuthStatus();
+      }
+      const data = (await res.json().catch(() => null)) as
+        | (AuthStatusResponse & { error?: string })
+        | null;
+      if (!res.ok || !data || typeof data.needsAdminSetup !== 'boolean') {
+        backendMode = 'local';
+        return localFallbackStore.getAuthStatus();
+      }
+      backendMode = 'server';
+      return data;
+    } catch {
+      if (attempt === 0) {
+        await sleep(300);
+        continue;
+      }
+      backendMode = 'local';
+      return localFallbackStore.getAuthStatus();
+    }
+  }
+
+  backendMode = 'local';
+  return localFallbackStore.getAuthStatus();
 }
 
-export function bootstrapInitialAdmin(payload: {
+export async function bootstrapInitialAdmin(payload: {
   username: string;
   password: string;
   displayName?: string;
 }): Promise<AuthSessionResponse> {
-  return apiRequest<AuthSessionResponse>('/api/auth/bootstrap-admin', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  if (backendMode === 'local') {
+    return localFallbackStore.bootstrapAdmin(payload);
+  }
+  try {
+    const res = await apiRequest<AuthSessionResponse>('/api/auth/bootstrap-admin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    backendMode = 'server';
+    return res;
+  } catch (err) {
+    if (err instanceof StaticBackendUnavailableError) {
+      backendMode = 'local';
+      return localFallbackStore.bootstrapAdmin(payload);
+    }
+    throw err;
+  }
 }
 
-export function loginWithCredentials(payload: {
+export async function loginWithCredentials(payload: {
   username: string;
   password: string;
 }): Promise<AuthSessionResponse> {
-  return apiRequest<AuthSessionResponse>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  if (backendMode === 'local') {
+    return localFallbackStore.login(payload);
+  }
+  try {
+    const res = await apiRequest<AuthSessionResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    backendMode = 'server';
+    return res;
+  } catch (err) {
+    if (err instanceof StaticBackendUnavailableError) {
+      backendMode = 'local';
+      return localFallbackStore.login(payload);
+    }
+    throw err;
+  }
 }
 
-export function fetchWorkspace(token: string): Promise<WorkspaceResponse> {
+export async function fetchWorkspace(token: string): Promise<WorkspaceResponse> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.getWorkspace(token);
+  }
   return apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' }, token);
 }
 
-export function changeOwnPassword(
+export async function changeOwnPassword(
   token: string,
   payload: { currentPassword: string; newPassword: string },
 ): Promise<{ token: string; user: AuthUser }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.changePassword(token, payload);
+  }
   return apiRequest<{ token: string; user: AuthUser }>(
     '/api/auth/password',
     { method: 'PUT', body: JSON.stringify(payload) },
@@ -117,7 +215,7 @@ export function changeOwnPassword(
   );
 }
 
-export function saveUserPlanSettings(
+export async function saveUserPlanSettings(
   token: string,
   updates: {
     monthlyBudget: number;
@@ -126,6 +224,9 @@ export function saveUserPlanSettings(
     currency: CurrencyCode;
   },
 ): Promise<{ settings: UserPlanSettings }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.saveSettings(token, updates);
+  }
   return apiRequest<{ settings: UserPlanSettings }>(
     '/api/settings',
     { method: 'PUT', body: JSON.stringify(updates) },
@@ -133,10 +234,13 @@ export function saveUserPlanSettings(
   );
 }
 
-export function createObligationApi(
+export async function createObligationApi(
   token: string,
   draft: ObligationDraftInput,
 ): Promise<{ obligation: Obligation }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.createObligation(token, draft);
+  }
   return apiRequest<{ obligation: Obligation }>(
     '/api/obligations',
     { method: 'POST', body: JSON.stringify(draft) },
@@ -144,11 +248,14 @@ export function createObligationApi(
   );
 }
 
-export function updateObligationApi(
+export async function updateObligationApi(
   token: string,
   id: string,
   draft: ObligationDraftInput,
 ): Promise<{ obligation: Obligation }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.updateObligation(token, id, draft);
+  }
   return apiRequest<{ obligation: Obligation }>(
     `/api/obligations/${encodeURIComponent(id)}`,
     { method: 'PUT', body: JSON.stringify(draft) },
@@ -156,7 +263,10 @@ export function updateObligationApi(
   );
 }
 
-export function deleteObligationApi(token: string, id: string): Promise<{ ok: boolean }> {
+export async function deleteObligationApi(token: string, id: string): Promise<{ ok: boolean }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.deleteObligation(token, id);
+  }
   return apiRequest<{ ok: boolean }>(
     `/api/obligations/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -164,11 +274,14 @@ export function deleteObligationApi(token: string, id: string): Promise<{ ok: bo
   );
 }
 
-export function payObligationApi(
+export async function payObligationApi(
   token: string,
   id: string,
   options: { amount: number; paidDate: string; note: string; advanceDueDate: boolean },
 ): Promise<{ obligation: Obligation; payment: PaymentRecord }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.payObligation(token, id, options);
+  }
   return apiRequest<{ obligation: Obligation; payment: PaymentRecord }>(
     `/api/obligations/${encodeURIComponent(id)}/pay`,
     { method: 'POST', body: JSON.stringify(options) },
@@ -176,7 +289,10 @@ export function payObligationApi(
   );
 }
 
-export function seedSamplesApi(token: string): Promise<{ obligations: Obligation[] }> {
+export async function seedSamplesApi(token: string): Promise<{ obligations: Obligation[] }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.seedSamples(token);
+  }
   return apiRequest<{ obligations: Obligation[] }>(
     '/api/obligations/seed-samples',
     { method: 'POST' },
@@ -184,7 +300,10 @@ export function seedSamplesApi(token: string): Promise<{ obligations: Obligation
   );
 }
 
-export function deletePaymentApi(token: string, id: string): Promise<{ ok: boolean }> {
+export async function deletePaymentApi(token: string, id: string): Promise<{ ok: boolean }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.deletePayment(token, id);
+  }
   return apiRequest<{ ok: boolean }>(
     `/api/payments/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -193,11 +312,14 @@ export function deletePaymentApi(token: string, id: string): Promise<{ ok: boole
 }
 
 // --- ADMIN API ---
-export function fetchAdminUsersApi(token: string): Promise<{ users: AuthUser[] }> {
+export async function fetchAdminUsersApi(token: string): Promise<{ users: AuthUser[] }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.getAdminUsers(token);
+  }
   return apiRequest<{ users: AuthUser[] }>('/api/admin/users', { method: 'GET' }, token);
 }
 
-export function createAdminUserApi(
+export async function createAdminUserApi(
   token: string,
   payload: {
     username: string;
@@ -207,6 +329,9 @@ export function createAdminUserApi(
     isActive: boolean;
   },
 ): Promise<{ user: AuthUser }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.createAdminUser(token, payload);
+  }
   return apiRequest<{ user: AuthUser }>(
     '/api/admin/users',
     { method: 'POST', body: JSON.stringify(payload) },
@@ -214,7 +339,7 @@ export function createAdminUserApi(
   );
 }
 
-export function updateAdminUserApi(
+export async function updateAdminUserApi(
   token: string,
   id: string,
   payload: {
@@ -225,6 +350,9 @@ export function updateAdminUserApi(
     isActive?: boolean;
   },
 ): Promise<{ user: AuthUser }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.updateAdminUser(token, id, payload);
+  }
   return apiRequest<{ user: AuthUser }>(
     `/api/admin/users/${encodeURIComponent(id)}`,
     { method: 'PATCH', body: JSON.stringify(payload) },
@@ -232,7 +360,10 @@ export function updateAdminUserApi(
   );
 }
 
-export function deleteAdminUserApi(token: string, id: string): Promise<{ ok: boolean }> {
+export async function deleteAdminUserApi(token: string, id: string): Promise<{ ok: boolean }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.deleteAdminUser(token, id);
+  }
   return apiRequest<{ ok: boolean }>(
     `/api/admin/users/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -240,7 +371,7 @@ export function deleteAdminUserApi(token: string, id: string): Promise<{ ok: boo
   );
 }
 
-export function updateAdminCredentialsApi(
+export async function updateAdminCredentialsApi(
   token: string,
   payload: {
     currentPassword: string;
@@ -249,6 +380,9 @@ export function updateAdminCredentialsApi(
     displayName?: string;
   },
 ): Promise<{ token: string; user: AuthUser }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.updateAdminCredentials(token, payload);
+  }
   return apiRequest<{ token: string; user: AuthUser }>(
     '/api/admin/credentials',
     { method: 'PUT', body: JSON.stringify(payload) },
@@ -256,10 +390,13 @@ export function updateAdminCredentialsApi(
   );
 }
 
-export function updateAppConfigApi(
+export async function updateAppConfigApi(
   token: string,
   config: AppConfig,
 ): Promise<{ appConfig: AppConfig }> {
+  if (backendMode === 'local' || token.startsWith('loc_')) {
+    return localFallbackStore.updateAppConfig(token, config);
+  }
   return apiRequest<{ appConfig: AppConfig }>(
     '/api/admin/config',
     { method: 'PUT', body: JSON.stringify(config) },

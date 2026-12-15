@@ -300,8 +300,6 @@ export default function App() {
       <LoginScreen
         appName={appConfig.appName}
         appSubtitle={appConfig.appSubtitle}
-        environmentTheme={activeEnvironment}
-        onChangeEnvironment={(env) => setThemeOverride(env)}
         needsAdminSetup={needsAdminSetup}
         statusLoading={statusLoading}
         statusError={statusError}
