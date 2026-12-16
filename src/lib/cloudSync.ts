@@ -187,11 +187,42 @@ export function toCloudUserInfo(user: FirebaseUser | null): CloudUserInfo | null
 }
 
 export async function connectGoogleCloud(): Promise<FirebaseUser> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  if (!cred.user.emailVerified) {
-    throw new Error('A conta Google selecionada não tem o email verificado.');
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    if (!cred.user.emailVerified) {
+      throw new Error('A conta Google selecionada não tem o email verificado.');
+    }
+    return cred.user;
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '')
+        : '';
+    const msg = error instanceof Error ? error.message : String(error);
+
+    if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      throw new Error(
+        `Este endereço (${host || 'domínio atual'}) ainda não está autorizado no Firebase Authentication. Adicione "${host}" em Firebase Console → Authentication → Settings → Authorized domains e tente novamente.`,
+      );
+    }
+    if (code === 'auth/popup-blocked' || msg.includes('auth/popup-blocked')) {
+      throw new Error(
+        'O navegador bloqueou a janela de início de sessão Google. Permita janelas pop-up para este site e tente novamente.',
+      );
+    }
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      msg.includes('popup-closed-by-user')
+    ) {
+      throw new Error('O início de sessão com a conta Google foi cancelado antes de terminar.');
+    }
+    if (code === 'auth/network-request-failed' || msg.includes('network-request-failed')) {
+      throw new Error('Sem ligação à internet para contactar a conta Google. Verifique a rede e tente novamente.');
+    }
+    throw error instanceof Error ? error : new Error('Não foi possível ligar a conta Google.');
   }
-  return cred.user;
 }
 
 export async function disconnectGoogleCloud(): Promise<void> {
