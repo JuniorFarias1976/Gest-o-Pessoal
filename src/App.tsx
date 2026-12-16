@@ -80,6 +80,7 @@ import {
   pullCloudWorkspace,
   pushMissingRecordsToCloud,
   subscribeCloudAuth,
+  subscribeCloudWorkspace,
   syncCloudCreatePayment,
   syncCloudDeleteObligation,
   syncCloudDeletePayment,
@@ -89,6 +90,7 @@ import {
   syncCloudUpsertObligation,
   syncCloudUpsertVehicle,
   syncCloudUpsertVehicleExpense,
+  syncCloudUpsertVehicleExpensesBatch,
   toCloudUserInfo,
 } from './lib/cloudSync';
 import {
@@ -186,9 +188,16 @@ export default function App() {
   // Cloud sync & backup protection state
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [cloudUser, setCloudUser] = useState<FirebaseUser | null>(() => getCurrentCloudUser());
+  const [cloudAuthReady, setCloudAuthReady] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudConnecting, setCloudConnecting] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+  const [cloudPromptDismissed, setCloudPromptDismissed] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const initialCloudSyncedForTokenRef = useRef<string | null>(null);
+  const cloudSyncInFlightRef = useRef(false);
+  const lastAutoSyncMsRef = useRef(0);
+  const latestWorkspaceRef = useRef<WorkspaceResponse | null>(null);
 
   const activeEnvironment: EnvironmentTheme = themeOverride ?? appConfig.environmentTheme;
 
@@ -234,6 +243,7 @@ export default function App() {
   useEffect(() => {
     return subscribeCloudAuth((fbUser) => {
       setCloudUser(fbUser);
+      setCloudAuthReady(true);
     });
   }, []);
 
@@ -261,12 +271,37 @@ export default function App() {
     );
   };
 
+  const markPendingCloudSync = (pending: boolean) => {
+    try {
+      if (pending) {
+        window.localStorage.setItem('gp_pending_cloud_sync_v1', '1');
+      } else {
+        window.localStorage.removeItem('gp_pending_cloud_sync_v1');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const hasPendingCloudSync = (): boolean => {
+    try {
+      return window.localStorage.getItem('gp_pending_cloud_sync_v1') === '1';
+    } catch {
+      return false;
+    }
+  };
+
   const runBidirectionalCloudSync = async (
     activeToken: string,
     fbUser: FirebaseUser,
     currentWorkspace: WorkspaceResponse,
   ): Promise<{ pulled: number; uploaded: number; workspace: WorkspaceResponse }> => {
+    if (cloudSyncInFlightRef.current) {
+      return { pulled: 0, uploaded: 0, workspace: currentWorkspace };
+    }
+    cloudSyncInFlightRef.current = true;
     setCloudSyncing(true);
+    setCloudSyncError(null);
     try {
       const cloudSnap = await pullCloudWorkspace(fbUser);
       const cloudHasItems = countSnapshotItems(cloudSnap) > 0;
@@ -281,6 +316,7 @@ export default function App() {
           vehicles: cloudSnap.vehicles,
           vehicleExpenses: cloudSnap.vehicleExpenses,
           overwriteSettings: countSnapshotItems(currentWorkspace) === 0 && Boolean(cloudSnap.settings),
+          mergeNewer: true,
         });
         mergedWorkspace = restoreRes.workspace;
         pulled =
@@ -303,9 +339,18 @@ export default function App() {
         cloudSnap,
       );
 
+      markPendingCloudSync(false);
+      lastAutoSyncMsRef.current = Date.now();
       setLastSyncedAt(new Date().toISOString());
       return { pulled, uploaded, workspace: mergedWorkspace };
+    } catch (error) {
+      markPendingCloudSync(true);
+      setCloudSyncError(
+        'Não foi possível concluir a sincronização com a nuvem. Os seus dados continuam guardados neste dispositivo e serão sincronizados assim que houver ligação.',
+      );
+      throw error;
     } finally {
+      cloudSyncInFlightRef.current = false;
       setCloudSyncing(false);
     }
   };
@@ -356,6 +401,23 @@ export default function App() {
     }
   };
 
+  // Keep a fresh ref to the latest workspace snapshot for event-driven auto-sync
+  useEffect(() => {
+    if (!currentUser || !settings) {
+      latestWorkspaceRef.current = null;
+      return;
+    }
+    latestWorkspaceRef.current = {
+      user: currentUser,
+      appConfig,
+      settings,
+      obligations,
+      payments,
+      vehicles,
+      vehicleExpenses,
+    };
+  }, [currentUser, appConfig, settings, obligations, payments, vehicles, vehicleExpenses]);
+
   // If Firebase Auth finishes hydrating slightly after login, sync once automatically
   useEffect(() => {
     if (
@@ -363,6 +425,7 @@ export default function App() {
       !currentUser ||
       !settings ||
       dataLoading ||
+      !cloudAuthReady ||
       !cloudUser ||
       !cloudUser.emailVerified ||
       initialCloudSyncedForTokenRef.current === token
@@ -382,7 +445,79 @@ export default function App() {
     void runBidirectionalCloudSync(token, cloudUser, currentSnapshot).catch((err) => {
       console.warn('Deferred cloud sync warning:', err);
     });
-  }, [token, currentUser, settings, dataLoading, cloudUser]);
+  }, [token, currentUser, settings, dataLoading, cloudAuthReady, cloudUser]);
+
+  // Live Firestore cross-device subscription: receives changes made on mobile/other devices in real time
+  useEffect(() => {
+    if (
+      !token ||
+      !currentUser ||
+      dataLoading ||
+      !cloudAuthReady ||
+      !cloudUser ||
+      !cloudUser.emailVerified
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const unsubscribe = subscribeCloudWorkspace(
+      cloudUser,
+      (partial) => {
+        if (cancelled) return;
+        void restoreWorkspaceApi(token, {
+          ...partial,
+          mergeNewer: true,
+        })
+          .then((res) => {
+            if (cancelled) return;
+            applyWorkspaceState(res.workspace);
+            setLastSyncedAt(new Date().toISOString());
+            setCloudSyncError(null);
+          })
+          .catch((err) => {
+            console.warn('Live cloud merge warning:', err);
+          });
+      },
+      (err) => {
+        console.warn('Live cloud listener warning:', err);
+      },
+    );
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [token, currentUser?.id, dataLoading, cloudAuthReady, cloudUser?.uid, cloudUser?.emailVerified]);
+
+  // Auto-reconcile when returning to the app (mobile PWA resume) or regaining internet connection
+  useEffect(() => {
+    if (!token || !cloudAuthReady || !cloudUser || !cloudUser.emailVerified) return;
+
+    const triggerAutoSync = (force: boolean) => {
+      const snap = latestWorkspaceRef.current;
+      if (!snap || cloudSyncInFlightRef.current) return;
+      const elapsed = Date.now() - lastAutoSyncMsRef.current;
+      if (!force && !hasPendingCloudSync() && elapsed < 15000) return;
+      void runBidirectionalCloudSync(token, cloudUser, snap).catch((err) => {
+        console.warn('Auto cloud reconcile warning:', err);
+      });
+    };
+
+    const handleOnline = () => triggerAutoSync(true);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerAutoSync(false);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [token, cloudAuthReady, cloudUser]);
 
   const handleAuthenticated = (session: AuthSessionResponse) => {
     initialCloudSyncedForTokenRef.current = null;
@@ -609,8 +744,17 @@ export default function App() {
     const activeFbUser = cloudUser ?? getCurrentCloudUser();
     if (!activeFbUser || !activeFbUser.emailVerified) return;
     void task(activeFbUser)
-      .then(() => setLastSyncedAt(new Date().toISOString()))
-      .catch((err) => console.warn('Cloud mirror warning:', err));
+      .then(() => {
+        setLastSyncedAt(new Date().toISOString());
+        setCloudSyncError(null);
+      })
+      .catch((err) => {
+        console.warn('Cloud mirror warning:', err);
+        markPendingCloudSync(true);
+        setCloudSyncError(
+          'Uma alteração ficou pendente de envio para a nuvem. Clique em "Sincronizar Agora" assim que tiver ligação estável.',
+        );
+      });
   };
 
   const handleSaveObligation = async (draft: ObligationDraftInput) => {
@@ -777,10 +921,7 @@ export default function App() {
     );
     setVehicleExpenses(nextExpenses);
     updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
-    for (const exp of created) {
-      const parentVeh = vehicles.find((v) => v.id === exp.vehicleId);
-      mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpense(fb, exp, parentVeh));
-    }
+    mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpensesBatch(fb, created, vehicles));
   };
 
   const handleUpdateVehicleExpense = async (id: string, draft: VehicleExpenseDraftInput) => {
@@ -825,19 +966,26 @@ export default function App() {
 
   // Cloud & Backup Handlers
   const handleConnectGoogleCloud = async () => {
-    const fbUser = await connectGoogleCloud();
-    setCloudUser(fbUser);
-    initialCloudSyncedForTokenRef.current = token;
-    const currentSnapshot: WorkspaceResponse = {
-      user: currentUser,
-      appConfig,
-      settings: effectiveSettings,
-      obligations,
-      payments,
-      vehicles,
-      vehicleExpenses,
-    };
-    await runBidirectionalCloudSync(token, fbUser, currentSnapshot);
+    setCloudConnecting(true);
+    setCloudSyncError(null);
+    try {
+      const fbUser = await connectGoogleCloud();
+      setCloudUser(fbUser);
+      setCloudPromptDismissed(false);
+      initialCloudSyncedForTokenRef.current = token;
+      const currentSnapshot: WorkspaceResponse = {
+        user: currentUser,
+        appConfig,
+        settings: effectiveSettings,
+        obligations,
+        payments,
+        vehicles,
+        vehicleExpenses,
+      };
+      await runBidirectionalCloudSync(token, fbUser, currentSnapshot);
+    } finally {
+      setCloudConnecting(false);
+    }
   };
 
   const handleSyncCloudNow = async (): Promise<{ pulled: number; uploaded: number }> => {
@@ -862,6 +1010,8 @@ export default function App() {
     await disconnectGoogleCloud();
     setCloudUser(null);
     setLastSyncedAt(null);
+    setCloudSyncError(null);
+    markPendingCloudSync(false);
   };
 
   const handleExportBackup = () => {
@@ -1214,6 +1364,84 @@ export default function App() {
             <div className="bg-white dark:bg-[#111827] border border-slate-300 dark:border-slate-700 rounded-xl px-5 py-3 flex items-center gap-3 text-sm text-slate-800 dark:text-slate-200">
               <Megaphone className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
               <span>{appConfig.maintenanceNotice}</span>
+            </div>
+          )}
+
+          {cloudAuthReady && !cloudUser && !cloudPromptDismissed && (
+            <div className="bg-white dark:bg-[#111827] border border-teal-200 dark:border-teal-800/60 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <Cloud className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5 sm:mt-0" />
+                <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    Sincronize os seus lançamentos entre dispositivos:
+                  </span>{' '}
+                  ligue a mesma conta Google no telemóvel e no computador para partilhar todas as
+                  despesas automaticamente na base de dados na nuvem.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={cloudConnecting || cloudSyncing}
+                  onClick={() => {
+                    void handleConnectGoogleCloud().catch((err) => {
+                      setCloudSyncError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Não foi possível ligar a conta Google neste momento.',
+                      );
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  {cloudConnecting || cloudSyncing ? 'A ligar...' : 'Ligar Conta Google'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCloudPromptDismissed(true)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg cursor-pointer"
+                  aria-label="Ocultar aviso de sincronização"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {cloudSyncError && (
+            <div
+              role="alert"
+              className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <div className="flex items-center gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>{cloudSyncError}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {cloudUser && (
+                  <button
+                    type="button"
+                    disabled={cloudSyncing}
+                    onClick={() => {
+                      void handleSyncCloudNow().catch(() => {
+                        // Error state already set by runBidirectionalCloudSync
+                      });
+                    }}
+                    className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-semibold rounded-lg transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    {cloudSyncing ? 'A sincronizar...' : 'Sincronizar Agora'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCloudSyncError(null)}
+                  className="p-1 text-amber-700 dark:text-amber-300 hover:opacity-75 cursor-pointer"
+                  aria-label="Fechar aviso"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
 

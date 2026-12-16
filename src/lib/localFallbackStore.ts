@@ -453,6 +453,7 @@ export const localFallbackStore = {
       vehicles?: Partial<Vehicle>[];
       vehicleExpenses?: Partial<VehicleExpense>[];
       overwriteSettings?: boolean;
+      mergeNewer?: boolean;
     },
   ): {
     restored: { obligations: number; payments: number; vehicles: number; vehicleExpenses: number };
@@ -463,6 +464,12 @@ export const localFallbackStore = {
     const userId = user.id;
     const now = new Date().toISOString();
     const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+    const mergeNewer = payload.mergeNewer === true;
+    const parseIsoMs = (val: unknown): number => {
+      if (typeof val !== 'string' || !val) return 0;
+      const ms = Date.parse(val);
+      return Number.isFinite(ms) ? ms : 0;
+    };
 
     const hadNoData =
       !store.obligations.some((o) => o.ownerId === userId) &&
@@ -470,17 +477,17 @@ export const localFallbackStore = {
       !store.vehicles.some((v) => v.ownerId === userId) &&
       !store.vehicleExpenses.some((ve) => ve.ownerId === userId);
 
-    const existingObIds = new Set(
-      store.obligations.filter((o) => o.ownerId === userId).map((o) => o.id),
+    const existingObMap = new Map<string, Obligation>(
+      store.obligations.filter((o) => o.ownerId === userId).map((o) => [o.id, o]),
     );
     const existingPayIds = new Set(
       store.payments.filter((p) => p.ownerId === userId).map((p) => p.id),
     );
-    const existingVehIds = new Set(
-      store.vehicles.filter((v) => v.ownerId === userId).map((v) => v.id),
+    const existingVehMap = new Map<string, Vehicle>(
+      store.vehicles.filter((v) => v.ownerId === userId).map((v) => [v.id, v]),
     );
-    const existingVExpIds = new Set(
-      store.vehicleExpenses.filter((ve) => ve.ownerId === userId).map((ve) => ve.id),
+    const existingVExpMap = new Map<string, VehicleExpense>(
+      store.vehicleExpenses.filter((ve) => ve.ownerId === userId).map((ve) => [ve.id, ve]),
     );
 
     let addedObligations = 0;
@@ -492,9 +499,43 @@ export const localFallbackStore = {
       if (!raw || typeof raw !== 'object') continue;
       const rawId =
         typeof raw.id === 'string' && SAFE_ID_REGEX.test(raw.id) ? raw.id : makeId('ob');
-      if (existingObIds.has(rawId)) continue;
+      const existingOb = existingObMap.get(rawId);
       const title = clampString(raw.title, 100);
       if (!title) continue;
+      const incomingUpdatedAt =
+        typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now;
+
+      if (existingOb) {
+        if (!mergeNewer) continue;
+        if (parseIsoMs(incomingUpdatedAt) <= parseIsoMs(existingOb.updatedAt)) continue;
+        existingOb.title = title;
+        existingOb.provider = clampString(raw.provider, 80);
+        existingOb.category = VALID_CATEGORIES.includes(raw.category as ObligationCategory)
+          ? (raw.category as ObligationCategory)
+          : existingOb.category;
+        existingOb.kind = VALID_KINDS.includes(raw.kind as ObligationKind)
+          ? (raw.kind as ObligationKind)
+          : existingOb.kind;
+        existingOb.installmentAmount = clampNumber(raw.installmentAmount, 0.01, 10000000);
+        existingOb.totalAmount = clampNumber(raw.totalAmount, 0, 100000000);
+        existingOb.remainingAmount = clampNumber(raw.remainingAmount, 0, 100000000);
+        existingOb.totalInstallments = Math.round(clampNumber(raw.totalInstallments, 0, 600));
+        existingOb.paidInstallments = Math.round(clampNumber(raw.paidInstallments, 0, 600));
+        existingOb.interestRateMonthly = clampNumber(raw.interestRateMonthly, 0, 100);
+        existingOb.nextDueDate =
+          typeof raw.nextDueDate === 'string' && DATE_REGEX.test(raw.nextDueDate)
+            ? raw.nextDueDate
+            : existingOb.nextDueDate;
+        existingOb.alertDaysBefore = Math.round(clampNumber(raw.alertDaysBefore, 0, 60));
+        existingOb.status = VALID_STATUSES.includes(raw.status as ObligationStatus)
+          ? (raw.status as ObligationStatus)
+          : existingOb.status;
+        existingOb.notes = clampString(raw.notes, 300);
+        existingOb.updatedAt = incomingUpdatedAt;
+        addedObligations += 1;
+        continue;
+      }
+
       const ob: Obligation = {
         id: rawId,
         ownerId: userId,
@@ -522,10 +563,10 @@ export const localFallbackStore = {
           : 'active',
         notes: clampString(raw.notes, 300),
         createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
-        updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now,
+        updatedAt: incomingUpdatedAt,
       };
       store.obligations.push(ob);
-      existingObIds.add(ob.id);
+      existingObMap.set(ob.id, ob);
       addedObligations += 1;
     }
 
@@ -563,12 +604,27 @@ export const localFallbackStore = {
       if (!raw || typeof raw !== 'object') continue;
       const rawId =
         typeof raw.id === 'string' && SAFE_ID_REGEX.test(raw.id) ? raw.id : makeId('veh');
-      if (existingVehIds.has(rawId)) continue;
+      const existingVeh = existingVehMap.get(rawId);
       const name = clampString(raw.name, 80);
       if (!name) continue;
       const rawYear = Number(raw.year);
       const year =
         Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? Math.round(rawYear) : 0;
+      const incomingUpdatedAt =
+        typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now;
+
+      if (existingVeh) {
+        if (!mergeNewer) continue;
+        if (parseIsoMs(incomingUpdatedAt) <= parseIsoMs(existingVeh.updatedAt)) continue;
+        existingVeh.name = name;
+        existingVeh.plate = clampString(raw.plate, 20).toUpperCase();
+        existingVeh.year = year;
+        existingVeh.notes = clampString(raw.notes, 300);
+        existingVeh.updatedAt = incomingUpdatedAt;
+        addedVehicles += 1;
+        continue;
+      }
+
       const vehicle: Vehicle = {
         id: rawId,
         ownerId: userId,
@@ -577,10 +633,10 @@ export const localFallbackStore = {
         year,
         notes: clampString(raw.notes, 300),
         createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
-        updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now,
+        updatedAt: incomingUpdatedAt,
       };
       store.vehicles.push(vehicle);
-      existingVehIds.add(vehicle.id);
+      existingVehMap.set(vehicle.id, vehicle);
       addedVehicles += 1;
     }
 
@@ -588,9 +644,9 @@ export const localFallbackStore = {
       if (!raw || typeof raw !== 'object') continue;
       const rawId =
         typeof raw.id === 'string' && SAFE_ID_REGEX.test(raw.id) ? raw.id : makeId('vexp');
-      if (existingVExpIds.has(rawId)) continue;
+      const existingVExp = existingVExpMap.get(rawId);
       const vehicleId = clampString(raw.vehicleId, 128);
-      if (!vehicleId || !existingVehIds.has(vehicleId)) continue;
+      if (!vehicleId || !existingVehMap.has(vehicleId)) continue;
       const title = clampString(raw.title, 100);
       if (!title) continue;
       const category: VehicleExpenseCategory = VALID_VEHICLE_CATEGORIES.includes(
@@ -616,6 +672,32 @@ export const localFallbackStore = {
         isInstallment && totalInstallments > 0
           ? paidInstallments >= totalInstallments
           : raw.isPaid !== false;
+      const incomingUpdatedAt =
+        typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now;
+
+      if (existingVExp) {
+        if (!mergeNewer) continue;
+        if (parseIsoMs(incomingUpdatedAt) <= parseIsoMs(existingVExp.updatedAt)) continue;
+        existingVExp.vehicleId = vehicleId;
+        existingVExp.category = category;
+        existingVExp.title = title;
+        existingVExp.provider = clampString(raw.provider, 80);
+        existingVExp.amount = clampNumber(raw.amount, 0.01, 10000000);
+        existingVExp.date =
+          typeof raw.date === 'string' && DATE_REGEX.test(raw.date) ? raw.date : existingVExp.date;
+        existingVExp.dueDate =
+          typeof raw.dueDate === 'string' && DATE_REGEX.test(raw.dueDate) ? raw.dueDate : '';
+        existingVExp.isPaid = isPaid;
+        existingVExp.odometerKm = Math.round(clampNumber(raw.odometerKm, 0, 5000000));
+        existingVExp.downPayment = downPayment;
+        existingVExp.totalInstallments = totalInstallments;
+        existingVExp.paidInstallments = paidInstallments;
+        existingVExp.notes = clampString(raw.notes, 300);
+        existingVExp.updatedAt = incomingUpdatedAt;
+        addedVehicleExpenses += 1;
+        continue;
+      }
+
       const expense: VehicleExpense = {
         id: rawId,
         ownerId: userId,
@@ -635,15 +717,21 @@ export const localFallbackStore = {
         paidInstallments,
         notes: clampString(raw.notes, 300),
         createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
-        updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : now,
+        updatedAt: incomingUpdatedAt,
       };
       store.vehicleExpenses.push(expense);
-      existingVExpIds.add(expense.id);
+      existingVExpMap.set(expense.id, expense);
       addedVehicleExpenses += 1;
     }
 
     let settings = getOrCreateUserSettings(store, userId);
-    if (payload.settings && (hadNoData || payload.overwriteSettings === true)) {
+    const shouldMergeSettings =
+      Boolean(payload.settings) &&
+      (hadNoData ||
+        payload.overwriteSettings === true ||
+        (mergeNewer &&
+          parseIsoMs(payload.settings?.updatedAt) > parseIsoMs(settings.updatedAt)));
+    if (shouldMergeSettings && payload.settings) {
       settings = {
         ownerId: userId,
         monthlyBudget: clampNumber(
@@ -662,7 +750,10 @@ export const localFallbackStore = {
         currency: VALID_CURRENCIES.includes(payload.settings.currency as CurrencyCode)
           ? (payload.settings.currency as CurrencyCode)
           : settings.currency,
-        updatedAt: now,
+        updatedAt:
+          typeof payload.settings.updatedAt === 'string' && payload.settings.updatedAt
+            ? payload.settings.updatedAt
+            : now,
       };
       store.settingsByUser[userId] = settings;
     }

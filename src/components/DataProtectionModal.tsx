@@ -217,9 +217,9 @@ export function DataProtectionModal({
                   Sincronização Permanente na Nuvem
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                  Ligue a sua conta Google para guardar automaticamente todas as obrigações,
-                  pagamentos e veículos na base de dados na nuvem. Os seus dados nunca se perdem em
-                  atualizações do aplicativo e ficam disponíveis em qualquer dispositivo.
+                  Ligue a mesma conta Google no telemóvel e nos restantes dispositivos para guardar
+                  e sincronizar automaticamente, em tempo real, todas as despesas, pagamentos,
+                  parcelas abatidas e veículos na base de dados na nuvem.
                 </p>
               </div>
             </div>

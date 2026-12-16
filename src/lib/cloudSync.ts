@@ -11,6 +11,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -18,6 +19,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import type {
   CurrencyCode,
@@ -80,8 +82,91 @@ function tsToIso(val: unknown): string {
   return new Date().toISOString();
 }
 
+function parseIsoMs(val: unknown): number {
+  if (typeof val !== 'string' || !val) return 0;
+  const ms = Date.parse(val);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function emailToSlug(email: string): string {
   return email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+}
+
+function mapObligationDoc(uid: string, docSnap: QueryDocumentSnapshot): Obligation {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    ownerId: uid,
+    title: String(d.title ?? ''),
+    provider: String(d.provider ?? ''),
+    category: (d.category ?? 'cards') as ObligationCategory,
+    kind: (d.kind ?? 'installment') as ObligationKind,
+    installmentAmount: Number(d.installmentAmount ?? 0),
+    totalAmount: Number(d.totalAmount ?? 0),
+    remainingAmount: Number(d.remainingAmount ?? 0),
+    totalInstallments: Number(d.totalInstallments ?? 0),
+    paidInstallments: Number(d.paidInstallments ?? 0),
+    interestRateMonthly: Number(d.interestRateMonthly ?? 0),
+    nextDueDate: String(d.nextDueDate ?? todayISO()),
+    alertDaysBefore: Number(d.alertDaysBefore ?? 5),
+    status: (d.status ?? 'active') as ObligationStatus,
+    notes: String(d.notes ?? ''),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapPaymentDoc(uid: string, docSnap: QueryDocumentSnapshot): PaymentRecord {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    ownerId: uid,
+    obligationId: String(d.obligationId ?? ''),
+    obligationTitle: String(d.obligationTitle ?? ''),
+    category: (d.category ?? 'other') as ObligationCategory,
+    amount: Number(d.amount ?? 0),
+    paidDate: String(d.paidDate ?? todayISO()),
+    installmentNumber: Number(d.installmentNumber ?? 0),
+    note: String(d.note ?? ''),
+    createdAt: tsToIso(d.createdAt),
+  };
+}
+
+function mapVehicleDoc(uid: string, docSnap: QueryDocumentSnapshot): Vehicle {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    ownerId: uid,
+    name: String(d.name ?? ''),
+    plate: String(d.plate ?? ''),
+    year: Number(d.year ?? 0),
+    notes: String(d.notes ?? ''),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
+}
+
+function mapVehicleExpenseDoc(uid: string, docSnap: QueryDocumentSnapshot): VehicleExpense {
+  const d = docSnap.data();
+  return {
+    id: docSnap.id,
+    ownerId: uid,
+    vehicleId: String(d.vehicleId ?? ''),
+    category: (d.category ?? 'other') as VehicleExpenseCategory,
+    title: String(d.title ?? ''),
+    provider: String(d.provider ?? ''),
+    amount: Number(d.amount ?? 0),
+    date: String(d.date ?? todayISO()),
+    dueDate: String(d.dueDate ?? ''),
+    isPaid: Boolean(d.isPaid),
+    odometerKm: Number(d.odometerKm ?? 0),
+    downPayment: Number(d.downPayment ?? 0),
+    totalInstallments: Number(d.totalInstallments ?? 0),
+    paidInstallments: Number(d.paidInstallments ?? 0),
+    notes: String(d.notes ?? ''),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt),
+  };
 }
 
 export function subscribeCloudAuth(cb: (user: FirebaseUser | null) => void): () => void {
@@ -193,6 +278,7 @@ export async function pullCloudWorkspace(user: FirebaseUser): Promise<CloudWorks
         payoffStrategy: d.payoffStrategy as PayoffStrategy | undefined,
         defaultAlertDays: typeof d.defaultAlertDays === 'number' ? d.defaultAlertDays : undefined,
         currency: d.currency as CurrencyCode | undefined,
+        updatedAt: d.updatedAt ? tsToIso(d.updatedAt) : undefined,
       };
     }
   } catch (error) {
@@ -207,29 +293,7 @@ export async function pullCloudWorkspace(user: FirebaseUser): Promise<CloudWorks
       limit(500),
     );
     const snap = await getDocs(q);
-    obligations = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        ownerId: uid,
-        title: String(d.title ?? ''),
-        provider: String(d.provider ?? ''),
-        category: (d.category ?? 'cards') as ObligationCategory,
-        kind: (d.kind ?? 'installment') as ObligationKind,
-        installmentAmount: Number(d.installmentAmount ?? 0),
-        totalAmount: Number(d.totalAmount ?? 0),
-        remainingAmount: Number(d.remainingAmount ?? 0),
-        totalInstallments: Number(d.totalInstallments ?? 0),
-        paidInstallments: Number(d.paidInstallments ?? 0),
-        interestRateMonthly: Number(d.interestRateMonthly ?? 0),
-        nextDueDate: String(d.nextDueDate ?? todayISO()),
-        alertDaysBefore: Number(d.alertDaysBefore ?? 5),
-        status: (d.status ?? 'active') as ObligationStatus,
-        notes: String(d.notes ?? ''),
-        createdAt: tsToIso(d.createdAt),
-        updatedAt: tsToIso(d.updatedAt),
-      };
-    });
+    obligations = snap.docs.map((docSnap) => mapObligationDoc(uid, docSnap));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}/obligations`);
   }
@@ -242,21 +306,7 @@ export async function pullCloudWorkspace(user: FirebaseUser): Promise<CloudWorks
       limit(500),
     );
     const snap = await getDocs(q);
-    payments = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        ownerId: uid,
-        obligationId: String(d.obligationId ?? ''),
-        obligationTitle: String(d.obligationTitle ?? ''),
-        category: (d.category ?? 'other') as ObligationCategory,
-        amount: Number(d.amount ?? 0),
-        paidDate: String(d.paidDate ?? todayISO()),
-        installmentNumber: Number(d.installmentNumber ?? 0),
-        note: String(d.note ?? ''),
-        createdAt: tsToIso(d.createdAt),
-      };
-    });
+    payments = snap.docs.map((docSnap) => mapPaymentDoc(uid, docSnap));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}/payments`);
   }
@@ -269,19 +319,7 @@ export async function pullCloudWorkspace(user: FirebaseUser): Promise<CloudWorks
       limit(500),
     );
     const snap = await getDocs(q);
-    vehicles = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        ownerId: uid,
-        name: String(d.name ?? ''),
-        plate: String(d.plate ?? ''),
-        year: Number(d.year ?? 0),
-        notes: String(d.notes ?? ''),
-        createdAt: tsToIso(d.createdAt),
-        updatedAt: tsToIso(d.updatedAt),
-      };
-    });
+    vehicles = snap.docs.map((docSnap) => mapVehicleDoc(uid, docSnap));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}/vehicles`);
   }
@@ -294,28 +332,7 @@ export async function pullCloudWorkspace(user: FirebaseUser): Promise<CloudWorks
       limit(500),
     );
     const snap = await getDocs(q);
-    vehicleExpenses = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      return {
-        id: docSnap.id,
-        ownerId: uid,
-        vehicleId: String(d.vehicleId ?? ''),
-        category: (d.category ?? 'other') as VehicleExpenseCategory,
-        title: String(d.title ?? ''),
-        provider: String(d.provider ?? ''),
-        amount: Number(d.amount ?? 0),
-        date: String(d.date ?? todayISO()),
-        dueDate: String(d.dueDate ?? ''),
-        isPaid: Boolean(d.isPaid),
-        odometerKm: Number(d.odometerKm ?? 0),
-        downPayment: Number(d.downPayment ?? 0),
-        totalInstallments: Number(d.totalInstallments ?? 0),
-        paidInstallments: Number(d.paidInstallments ?? 0),
-        notes: String(d.notes ?? ''),
-        createdAt: tsToIso(d.createdAt),
-        updatedAt: tsToIso(d.updatedAt),
-      };
-    });
+    vehicleExpenses = snap.docs.map((docSnap) => mapVehicleExpenseDoc(uid, docSnap));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `users/${uid}/vehicleExpenses`);
   }
@@ -326,6 +343,146 @@ export async function pullCloudWorkspace(user: FirebaseUser): Promise<CloudWorks
     payments,
     vehicles,
     vehicleExpenses,
+  };
+}
+
+/**
+ * Subscribes to live Firestore changes across all 4 user collections so entries recorded on
+ * another device appear automatically without needing a manual reload.
+ * Never writes back to Firestore inside snapshot callbacks.
+ */
+export function subscribeCloudWorkspace(
+  user: FirebaseUser,
+  onUpdate: (partial: Partial<CloudWorkspaceSnapshot>) => void,
+  onError?: (err: unknown) => void,
+): () => void {
+  const uid = user.uid;
+  const unsubscribers: Array<() => void> = [];
+  let initialOb = true;
+  let initialPay = true;
+  let initialVeh = true;
+  let initialVExp = true;
+
+  let latestObligations: Obligation[] | undefined;
+  let latestVehicles: Vehicle[] | undefined;
+  let pending: Partial<CloudWorkspaceSnapshot> = {};
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleFlush = (patch: Partial<CloudWorkspaceSnapshot>) => {
+    pending = { ...pending, ...patch };
+    if (patch.payments && latestObligations && !pending.obligations) {
+      pending.obligations = latestObligations;
+    }
+    if (patch.vehicleExpenses && latestVehicles && !pending.vehicles) {
+      pending.vehicles = latestVehicles;
+    }
+    if (flushTimer) clearTimeout(flushTimer);
+    flushTimer = setTimeout(() => {
+      const payload = pending;
+      pending = {};
+      flushTimer = null;
+      onUpdate(payload);
+    }, 250);
+  };
+
+  const obPath = `users/${uid}/obligations`;
+  unsubscribers.push(
+    onSnapshot(
+      query(collection(db, 'users', uid, 'obligations'), where('ownerId', '==', uid), limit(500)),
+      (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        const docs = snap.docs.map((d) => mapObligationDoc(uid, d));
+        latestObligations = docs;
+        const wasInitial = initialOb;
+        initialOb = false;
+        if (wasInitial) return;
+        scheduleFlush({ obligations: docs });
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, obPath);
+        } catch (wrapped) {
+          onError?.(wrapped);
+        }
+      },
+    ),
+  );
+
+  const payPath = `users/${uid}/payments`;
+  unsubscribers.push(
+    onSnapshot(
+      query(collection(db, 'users', uid, 'payments'), where('ownerId', '==', uid), limit(500)),
+      (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        const docs = snap.docs.map((d) => mapPaymentDoc(uid, d));
+        const wasInitial = initialPay;
+        initialPay = false;
+        if (wasInitial) return;
+        scheduleFlush({ payments: docs });
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, payPath);
+        } catch (wrapped) {
+          onError?.(wrapped);
+        }
+      },
+    ),
+  );
+
+  const vehPath = `users/${uid}/vehicles`;
+  unsubscribers.push(
+    onSnapshot(
+      query(collection(db, 'users', uid, 'vehicles'), where('ownerId', '==', uid), limit(500)),
+      (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        const docs = snap.docs.map((d) => mapVehicleDoc(uid, d));
+        latestVehicles = docs;
+        const wasInitial = initialVeh;
+        initialVeh = false;
+        if (wasInitial) return;
+        scheduleFlush({ vehicles: docs });
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, vehPath);
+        } catch (wrapped) {
+          onError?.(wrapped);
+        }
+      },
+    ),
+  );
+
+  const vExpPath = `users/${uid}/vehicleExpenses`;
+  unsubscribers.push(
+    onSnapshot(
+      query(collection(db, 'users', uid, 'vehicleExpenses'), where('ownerId', '==', uid), limit(500)),
+      (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        const docs = snap.docs.map((d) => mapVehicleExpenseDoc(uid, d));
+        const wasInitial = initialVExp;
+        initialVExp = false;
+        if (wasInitial) return;
+        scheduleFlush({ vehicleExpenses: docs });
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, vExpPath);
+        } catch (wrapped) {
+          onError?.(wrapped);
+        }
+      },
+    ),
+  );
+
+  return () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    for (const unsub of unsubscribers) {
+      unsub();
+    }
   };
 }
 
@@ -458,7 +615,9 @@ function buildVehicleExpenseUpdatePayload(ve: VehicleExpense) {
 }
 
 /**
- * Non-destructively pushes any local records not yet present in Cloud Firestore.
+ * Non-destructively reconciles local records with Cloud Firestore:
+ * - Creates any local records missing from Firestore.
+ * - Updates existing Firestore records whenever the local version has a strictly newer `updatedAt`.
  * Writes parent collections (obligations, vehicles) first so referential integrity rules
  * (existsAfter on payments and vehicleExpenses) always succeed.
  */
@@ -476,15 +635,21 @@ export async function pushMissingRecordsToCloud(
   const uid = user.uid;
   await ensureCloudUserProfile(user, localData.settings);
 
-  const cloudObIds = new Set(cloudSnapshot.obligations.map((o) => o.id));
+  if (
+    localData.settings.updatedAt &&
+    parseIsoMs(localData.settings.updatedAt) > parseIsoMs(cloudSnapshot.settings?.updatedAt)
+  ) {
+    await syncCloudSaveSettings(user, localData.settings);
+  }
+
+  const cloudObMap = new Map(cloudSnapshot.obligations.map((o) => [o.id, o]));
   const cloudPayIds = new Set(cloudSnapshot.payments.map((p) => p.id));
-  const cloudVehIds = new Set(cloudSnapshot.vehicles.map((v) => v.id));
-  const cloudVExpIds = new Set(cloudSnapshot.vehicleExpenses.map((ve) => ve.id));
+  const cloudVehMap = new Map(cloudSnapshot.vehicles.map((v) => [v.id, v]));
+  const cloudVExpMap = new Map(cloudSnapshot.vehicleExpenses.map((ve) => [ve.id, ve]));
 
   let uploaded = 0;
 
   // Phase 1: Parent collections (obligations & vehicles)
-  const parentOps: Array<() => void> = [];
   const parentBatches: ReturnType<typeof writeBatch>[] = [];
   let currentBatch = writeBatch(db);
   let opCount = 0;
@@ -499,26 +664,44 @@ export async function pushMissingRecordsToCloud(
 
   for (const ob of localData.obligations) {
     const id = sanitizeId(ob.id, 'ob');
-    if (cloudObIds.has(id)) continue;
-    currentBatch.set(doc(db, 'users', uid, 'obligations', id), buildObligationCreatePayload(uid, ob));
-    cloudObIds.add(id);
-    opCount += 1;
-    uploaded += 1;
-    if (opCount >= 400) flushBatch();
+    const existingCloud = cloudObMap.get(id);
+    if (!existingCloud) {
+      currentBatch.set(doc(db, 'users', uid, 'obligations', id), buildObligationCreatePayload(uid, ob));
+      cloudObMap.set(id, ob);
+      opCount += 1;
+      uploaded += 1;
+      if (opCount >= 400) flushBatch();
+    } else if (
+      existingCloud.status !== 'paid_off' &&
+      parseIsoMs(ob.updatedAt) > parseIsoMs(existingCloud.updatedAt)
+    ) {
+      currentBatch.update(doc(db, 'users', uid, 'obligations', id), buildObligationUpdatePayload(ob));
+      cloudObMap.set(id, ob);
+      opCount += 1;
+      uploaded += 1;
+      if (opCount >= 400) flushBatch();
+    }
   }
 
   for (const v of localData.vehicles) {
     const id = sanitizeId(v.id, 'veh');
-    if (cloudVehIds.has(id)) continue;
-    currentBatch.set(doc(db, 'users', uid, 'vehicles', id), buildVehicleCreatePayload(uid, v));
-    cloudVehIds.add(id);
-    opCount += 1;
-    uploaded += 1;
-    if (opCount >= 400) flushBatch();
+    const existingCloud = cloudVehMap.get(id);
+    if (!existingCloud) {
+      currentBatch.set(doc(db, 'users', uid, 'vehicles', id), buildVehicleCreatePayload(uid, v));
+      cloudVehMap.set(id, v);
+      opCount += 1;
+      uploaded += 1;
+      if (opCount >= 400) flushBatch();
+    } else if (parseIsoMs(v.updatedAt) > parseIsoMs(existingCloud.updatedAt)) {
+      currentBatch.update(doc(db, 'users', uid, 'vehicles', id), buildVehicleUpdatePayload(v));
+      cloudVehMap.set(id, v);
+      opCount += 1;
+      uploaded += 1;
+      if (opCount >= 400) flushBatch();
+    }
   }
   flushBatch();
 
-  void parentOps;
   for (const b of parentBatches) {
     try {
       await b.commit();
@@ -543,7 +726,7 @@ export async function pushMissingRecordsToCloud(
   for (const p of localData.payments) {
     const id = sanitizeId(p.id, 'pay');
     const obId = sanitizeId(p.obligationId, 'ob');
-    if (cloudPayIds.has(id) || !cloudObIds.has(obId)) continue;
+    if (cloudPayIds.has(id) || !cloudObMap.has(obId)) continue;
     currentBatch.set(doc(db, 'users', uid, 'payments', id), buildPaymentCreatePayload(uid, p));
     cloudPayIds.add(id);
     opCount += 1;
@@ -554,15 +737,27 @@ export async function pushMissingRecordsToCloud(
   for (const ve of localData.vehicleExpenses) {
     const id = sanitizeId(ve.id, 'vexp');
     const vehId = sanitizeId(ve.vehicleId, 'veh');
-    if (cloudVExpIds.has(id) || !cloudVehIds.has(vehId)) continue;
-    currentBatch.set(
-      doc(db, 'users', uid, 'vehicleExpenses', id),
-      buildVehicleExpenseCreatePayload(uid, ve),
-    );
-    cloudVExpIds.add(id);
-    opCount += 1;
-    uploaded += 1;
-    if (opCount >= 400) flushChildBatch();
+    if (!cloudVehMap.has(vehId)) continue;
+    const existingCloud = cloudVExpMap.get(id);
+    if (!existingCloud) {
+      currentBatch.set(
+        doc(db, 'users', uid, 'vehicleExpenses', id),
+        buildVehicleExpenseCreatePayload(uid, ve),
+      );
+      cloudVExpMap.set(id, ve);
+      opCount += 1;
+      uploaded += 1;
+      if (opCount >= 400) flushChildBatch();
+    } else if (parseIsoMs(ve.updatedAt) > parseIsoMs(existingCloud.updatedAt)) {
+      currentBatch.update(
+        doc(db, 'users', uid, 'vehicleExpenses', id),
+        buildVehicleExpenseUpdatePayload(ve),
+      );
+      cloudVExpMap.set(id, ve);
+      opCount += 1;
+      uploaded += 1;
+      if (opCount >= 400) flushChildBatch();
+    }
   }
   flushChildBatch();
 
@@ -684,6 +879,38 @@ export async function syncCloudUpsertVehicleExpense(
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function syncCloudUpsertVehicleExpensesBatch(
+  user: FirebaseUser,
+  expenses: VehicleExpense[],
+  vehiclesList: Vehicle[],
+): Promise<void> {
+  if (expenses.length === 0) return;
+  const uid = user.uid;
+
+  // Ensure each referenced parent vehicle exists once before committing child expenses
+  const uniqueVehicleIds = Array.from(new Set(expenses.map((e) => e.vehicleId)));
+  for (const vehId of uniqueVehicleIds) {
+    const parentVeh = vehiclesList.find((v) => v.id === vehId);
+    if (parentVeh) {
+      await syncCloudUpsertVehicle(user, parentVeh);
+    }
+  }
+
+  const batch = writeBatch(db);
+  for (const expense of expenses) {
+    const id = sanitizeId(expense.id, 'vexp');
+    batch.set(
+      doc(db, 'users', uid, 'vehicleExpenses', id),
+      buildVehicleExpenseCreatePayload(uid, expense),
+    );
+  }
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}/vehicleExpenses`);
   }
 }
 

@@ -48,6 +48,7 @@ export interface WorkspaceRestorePayload {
   vehicles?: Partial<Vehicle>[];
   vehicleExpenses?: Partial<VehicleExpense>[];
   overwriteSettings?: boolean;
+  mergeNewer?: boolean;
 }
 
 export interface WorkspaceRestoreResponse {
@@ -160,11 +161,11 @@ async function apiRequest<T>(
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
   backendMode = 'unknown';
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const res = await fetch('/api/auth/status', { cache: 'no-store' });
-      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
-        await sleep(600);
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 2) {
+        await sleep(500 * (attempt + 1));
         continue;
       }
       if (!isJsonResponse(res)) {
@@ -181,8 +182,8 @@ export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
       backendMode = 'server';
       return data;
     } catch {
-      if (attempt === 0) {
-        await sleep(300);
+      if (attempt < 2) {
+        await sleep(300 * (attempt + 1));
         continue;
       }
       backendMode = 'local';

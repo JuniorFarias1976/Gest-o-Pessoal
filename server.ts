@@ -574,25 +574,33 @@ async function startServer() {
       !store.vehicles.some((v) => v.ownerId === userId) &&
       !store.vehicleExpenses.some((ve) => ve.ownerId === userId);
 
-    const existingObIds = new Set(
-      store.obligations.filter((o) => o.ownerId === userId).map((o) => o.id),
+    const mergeNewer = req.body?.mergeNewer === true;
+    const parseIsoMs = (val: unknown): number => {
+      if (typeof val !== 'string' || !val) return 0;
+      const ms = Date.parse(val);
+      return Number.isFinite(ms) ? ms : 0;
+    };
+
+    const existingObMap = new Map<string, StoredObligation>(
+      store.obligations.filter((o) => o.ownerId === userId).map((o) => [o.id, o]),
     );
     const existingPayIds = new Set(
       store.payments.filter((p) => p.ownerId === userId).map((p) => p.id),
     );
-    const existingVehIds = new Set(
-      store.vehicles.filter((v) => v.ownerId === userId).map((v) => v.id),
+    const existingVehMap = new Map<string, StoredVehicle>(
+      store.vehicles.filter((v) => v.ownerId === userId).map((v) => [v.id, v]),
     );
-    const existingVExpIds = new Set(
-      store.vehicleExpenses.filter((ve) => ve.ownerId === userId).map((ve) => ve.id),
+    const existingVExpMap = new Map<string, StoredVehicleExpense>(
+      store.vehicleExpenses.filter((ve) => ve.ownerId === userId).map((ve) => [ve.id, ve]),
     );
 
     let addedObligations = 0;
     let addedPayments = 0;
     let addedVehicles = 0;
     let addedVehicleExpenses = 0;
+    let updatedAny = false;
 
-    // 1. Merge obligations (non-destructive: never overwrites existing IDs)
+    // 1. Merge obligations (inserts missing IDs; updates existing IDs when mergeNewer && incoming is newer)
     const incomingObligations = Array.isArray(req.body?.obligations)
       ? req.body.obligations.slice(0, 1000)
       : [];
@@ -602,9 +610,44 @@ async function startServer() {
       const rawId = typeof rec.id === 'string' && SAFE_ID_REGEX.test(rec.id)
         ? rec.id
         : `ob_${crypto.randomUUID().replace(/-/g, '')}`;
-      if (existingObIds.has(rawId)) continue;
+      const existingOb = existingObMap.get(rawId);
       const title = clampString(rec.title, 100);
       if (!title) continue;
+      const incomingUpdatedAt =
+        typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now;
+
+      if (existingOb) {
+        if (!mergeNewer) continue;
+        if (parseIsoMs(incomingUpdatedAt) <= parseIsoMs(existingOb.updatedAt)) continue;
+        existingOb.title = title;
+        existingOb.provider = clampString(rec.provider, 80);
+        existingOb.category = VALID_CATEGORIES.includes(rec.category as ObligationCategory)
+          ? (rec.category as ObligationCategory)
+          : existingOb.category;
+        existingOb.kind = VALID_KINDS.includes(rec.kind as ObligationKind)
+          ? (rec.kind as ObligationKind)
+          : existingOb.kind;
+        existingOb.installmentAmount = clampNumber(rec.installmentAmount, 0.01, 10000000);
+        existingOb.totalAmount = clampNumber(rec.totalAmount, 0, 100000000);
+        existingOb.remainingAmount = clampNumber(rec.remainingAmount, 0, 100000000);
+        existingOb.totalInstallments = Math.round(clampNumber(rec.totalInstallments, 0, 600));
+        existingOb.paidInstallments = Math.round(clampNumber(rec.paidInstallments, 0, 600));
+        existingOb.interestRateMonthly = clampNumber(rec.interestRateMonthly, 0, 100);
+        existingOb.nextDueDate =
+          typeof rec.nextDueDate === 'string' && DATE_REGEX.test(rec.nextDueDate)
+            ? rec.nextDueDate
+            : existingOb.nextDueDate;
+        existingOb.alertDaysBefore = Math.round(clampNumber(rec.alertDaysBefore, 0, 60));
+        existingOb.status = VALID_STATUSES.includes(rec.status as ObligationStatus)
+          ? (rec.status as ObligationStatus)
+          : existingOb.status;
+        existingOb.notes = clampString(rec.notes, 300);
+        existingOb.updatedAt = incomingUpdatedAt;
+        updatedAny = true;
+        addedObligations += 1;
+        continue;
+      }
+
       const ob: StoredObligation = {
         id: rawId,
         ownerId: userId,
@@ -632,10 +675,10 @@ async function startServer() {
           : 'active',
         notes: clampString(rec.notes, 300),
         createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : now,
-        updatedAt: typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now,
+        updatedAt: incomingUpdatedAt,
       };
       store.obligations.push(ob);
-      existingObIds.add(ob.id);
+      existingObMap.set(ob.id, ob);
       addedObligations += 1;
     }
 
@@ -685,12 +728,28 @@ async function startServer() {
       const rawId = typeof rec.id === 'string' && SAFE_ID_REGEX.test(rec.id)
         ? rec.id
         : `veh_${crypto.randomUUID().replace(/-/g, '')}`;
-      if (existingVehIds.has(rawId)) continue;
+      const existingVeh = existingVehMap.get(rawId);
       const name = clampString(rec.name, 80);
       if (!name) continue;
       const rawYear = Number(rec.year);
       const year =
         Number.isFinite(rawYear) && rawYear >= 1950 && rawYear <= 2100 ? Math.round(rawYear) : 0;
+      const incomingUpdatedAt =
+        typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now;
+
+      if (existingVeh) {
+        if (!mergeNewer) continue;
+        if (parseIsoMs(incomingUpdatedAt) <= parseIsoMs(existingVeh.updatedAt)) continue;
+        existingVeh.name = name;
+        existingVeh.plate = clampString(rec.plate, 20).toUpperCase();
+        existingVeh.year = year;
+        existingVeh.notes = clampString(rec.notes, 300);
+        existingVeh.updatedAt = incomingUpdatedAt;
+        updatedAny = true;
+        addedVehicles += 1;
+        continue;
+      }
+
       const vehicle: StoredVehicle = {
         id: rawId,
         ownerId: userId,
@@ -699,14 +758,14 @@ async function startServer() {
         year,
         notes: clampString(rec.notes, 300),
         createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : now,
-        updatedAt: typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now,
+        updatedAt: incomingUpdatedAt,
       };
       store.vehicles.push(vehicle);
-      existingVehIds.add(vehicle.id);
+      existingVehMap.set(vehicle.id, vehicle);
       addedVehicles += 1;
     }
 
-    // 4. Merge vehicle expenses (must belong to a valid vehicle in existingVehIds)
+    // 4. Merge vehicle expenses (must belong to a valid vehicle in existingVehMap)
     const incomingVehicleExpenses = Array.isArray(req.body?.vehicleExpenses)
       ? req.body.vehicleExpenses.slice(0, 2000)
       : [];
@@ -716,9 +775,9 @@ async function startServer() {
       const rawId = typeof rec.id === 'string' && SAFE_ID_REGEX.test(rec.id)
         ? rec.id
         : `vexp_${crypto.randomUUID().replace(/-/g, '')}`;
-      if (existingVExpIds.has(rawId)) continue;
+      const existingVExp = existingVExpMap.get(rawId);
       const vehicleId = clampString(rec.vehicleId, 128);
-      if (!vehicleId || !existingVehIds.has(vehicleId)) continue;
+      if (!vehicleId || !existingVehMap.has(vehicleId)) continue;
       const title = clampString(rec.title, 100);
       if (!title) continue;
       const category: VehicleExpenseCategory = VALID_VEHICLE_CATEGORIES.includes(
@@ -744,6 +803,33 @@ async function startServer() {
         isInstallment && totalInstallments > 0
           ? paidInstallments >= totalInstallments
           : rec.isPaid !== false;
+      const incomingUpdatedAt =
+        typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now;
+
+      if (existingVExp) {
+        if (!mergeNewer) continue;
+        if (parseIsoMs(incomingUpdatedAt) <= parseIsoMs(existingVExp.updatedAt)) continue;
+        existingVExp.vehicleId = vehicleId;
+        existingVExp.category = category;
+        existingVExp.title = title;
+        existingVExp.provider = clampString(rec.provider, 80);
+        existingVExp.amount = clampNumber(rec.amount, 0.01, 10000000);
+        existingVExp.date =
+          typeof rec.date === 'string' && DATE_REGEX.test(rec.date) ? rec.date : existingVExp.date;
+        existingVExp.dueDate =
+          typeof rec.dueDate === 'string' && DATE_REGEX.test(rec.dueDate) ? rec.dueDate : '';
+        existingVExp.isPaid = isPaid;
+        existingVExp.odometerKm = Math.round(clampNumber(rec.odometerKm, 0, 5000000));
+        existingVExp.downPayment = downPayment;
+        existingVExp.totalInstallments = totalInstallments;
+        existingVExp.paidInstallments = paidInstallments;
+        existingVExp.notes = clampString(rec.notes, 300);
+        existingVExp.updatedAt = incomingUpdatedAt;
+        updatedAny = true;
+        addedVehicleExpenses += 1;
+        continue;
+      }
+
       const expense: StoredVehicleExpense = {
         id: rawId,
         ownerId: userId,
@@ -763,17 +849,23 @@ async function startServer() {
         paidInstallments,
         notes: clampString(rec.notes, 300),
         createdAt: typeof rec.createdAt === 'string' && rec.createdAt ? rec.createdAt : now,
-        updatedAt: typeof rec.updatedAt === 'string' && rec.updatedAt ? rec.updatedAt : now,
+        updatedAt: incomingUpdatedAt,
       };
       store.vehicleExpenses.push(expense);
-      existingVExpIds.add(expense.id);
+      existingVExpMap.set(expense.id, expense);
       addedVehicleExpenses += 1;
     }
 
-    // 5. Merge settings only when server had empty workspace or overwriteSettings === true
+    // 5. Merge settings when server had empty workspace, overwriteSettings === true, or mergeNewer && incoming is newer
     let settings = getOrCreateUserSettings(store, userId);
     const incomingSettings = req.body?.settings as Partial<StoredUserSettings> | undefined;
-    if (incomingSettings && typeof incomingSettings === 'object' && (hadNoData || req.body?.overwriteSettings === true)) {
+    const shouldMergeSettings =
+      Boolean(incomingSettings && typeof incomingSettings === 'object') &&
+      (hadNoData ||
+        req.body?.overwriteSettings === true ||
+        (mergeNewer &&
+          parseIsoMs(incomingSettings?.updatedAt) > parseIsoMs(settings.updatedAt)));
+    if (shouldMergeSettings && incomingSettings) {
       settings = {
         ownerId: userId,
         monthlyBudget: clampNumber(
@@ -790,9 +882,13 @@ async function startServer() {
         currency: VALID_CURRENCIES.includes(incomingSettings.currency as CurrencyCode)
           ? (incomingSettings.currency as CurrencyCode)
           : settings.currency,
-        updatedAt: now,
+        updatedAt:
+          typeof incomingSettings.updatedAt === 'string' && incomingSettings.updatedAt
+            ? incomingSettings.updatedAt
+            : now,
       };
       store.settingsByUser[userId] = settings;
+      updatedAny = true;
     }
 
     if (
@@ -800,7 +896,7 @@ async function startServer() {
       addedPayments > 0 ||
       addedVehicles > 0 ||
       addedVehicleExpenses > 0 ||
-      (incomingSettings && (hadNoData || req.body?.overwriteSettings === true))
+      updatedAny
     ) {
       writeStore(store);
     }
