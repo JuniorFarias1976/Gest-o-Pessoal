@@ -31,6 +31,7 @@ import {
   type PayoffStrategy,
   type UserPlanSettings,
 } from '../types/finance';
+import { DateInput } from './DateInput';
 
 interface PaymentPlanViewProps {
   obligations: Obligation[];
@@ -310,7 +311,7 @@ export function PaymentPlanView({
       return;
     }
     if (!BLUEPRINT_LIMITS.DATE_PATTERN.test(debtNextDueDate)) {
-      setDebtError('Selecione uma data válida para o próximo vencimento.');
+      setDebtError('Introduza uma data válida no formato DD/MM/AAAA para o próximo vencimento.');
       return;
     }
 
@@ -1167,11 +1168,10 @@ export function PaymentPlanView({
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Próximo Vencimento *
                   </label>
-                  <input
-                    type="date"
+                  <DateInput
                     required
                     value={debtNextDueDate}
-                    onChange={(e) => setDebtNextDueDate(e.target.value)}
+                    onChange={setDebtNextDueDate}
                     className={inputMonoClass}
                   />
                 </div>

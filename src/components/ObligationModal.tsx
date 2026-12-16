@@ -12,6 +12,7 @@ import {
 } from '../types/finance';
 import { getTodayISO } from '../lib/financeUtils';
 import type { ObligationDraftInput } from '../lib/apiClient';
+import { DateInput } from './DateInput';
 
 interface ObligationModalProps {
   isOpen: boolean;
@@ -147,7 +148,7 @@ export function ObligationModal({
     }
 
     if (!BLUEPRINT_LIMITS.DATE_PATTERN.test(nextDueDate)) {
-      setErrorMsg('Selecione uma data de vencimento válida.');
+      setErrorMsg('Introduza uma data de vencimento válida (DD/MM/AAAA).');
       return;
     }
 
@@ -453,11 +454,10 @@ export function ObligationModal({
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Próximo Vencimento *
               </label>
-              <input
-                type="date"
+              <DateInput
                 required
                 value={nextDueDate}
-                onChange={(e) => setNextDueDate(e.target.value)}
+                onChange={setNextDueDate}
                 className={inputMonoClass}
               />
             </div>

@@ -30,6 +30,7 @@ import {
   type VehicleExpense,
   type VehicleExpenseCategory,
 } from '../types/finance';
+import { DateInput } from './DateInput';
 
 interface VehiclesViewProps {
   vehicles: Vehicle[];
@@ -693,6 +694,16 @@ export function VehiclesView({
       return;
     }
 
+    const isoDatePattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+    if (eDate && !isoDatePattern.test(eDate)) {
+      setEError('Introduza uma data válida no formato DD/MM/AAAA.');
+      return;
+    }
+    if (eDueDate && !isoDatePattern.test(eDueDate)) {
+      setEError('Introduza uma data de vencimento válida no formato DD/MM/AAAA ou deixe em branco.');
+      return;
+    }
+
     const parsedKm = Number(eOdometerKm);
     const draft: VehicleExpenseDraftInput = {
       vehicleId: eVehicleId,
@@ -770,6 +781,14 @@ export function VehiclesView({
       if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
         setEError(
           `Na linha ${i + 1} (${VEHICLE_CATEGORY_META[row.category].shortLabel}), indique um valor válido superior a zero.`,
+        );
+        return;
+      }
+
+      const isoDatePattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+      if (row.date && !isoDatePattern.test(row.date)) {
+        setEError(
+          `Na linha ${i + 1} (${VEHICLE_CATEGORY_META[row.category].shortLabel}), introduza uma data válida no formato DD/MM/AAAA.`,
         );
         return;
       }
@@ -2352,12 +2371,9 @@ export function VehiclesView({
                               <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                                 Data
                               </label>
-                              <input
-                                type="date"
+                              <DateInput
                                 value={row.date}
-                                onChange={(e) =>
-                                  updateBatchRow(row.rowId, { date: e.target.value })
-                                }
+                                onChange={(nextDate) => updateBatchRow(row.rowId, { date: nextDate })}
                                 className="w-full px-2 py-2 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                               />
                             </div>
@@ -2661,11 +2677,10 @@ export function VehiclesView({
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                       {eCategory === 'installment' ? 'Data do Contrato *' : 'Data do Gasto *'}
                     </label>
-                    <input
-                      type="date"
+                    <DateInput
                       required
                       value={eDate}
-                      onChange={(e) => setEDate(e.target.value)}
+                      onChange={setEDate}
                       className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                     />
                   </div>
@@ -2674,10 +2689,9 @@ export function VehiclesView({
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                       {eCategory === 'installment' ? 'Próximo Vencimento' : 'Vencimento (opcional)'}
                     </label>
-                    <input
-                      type="date"
+                    <DateInput
                       value={eDueDate}
-                      onChange={(e) => setEDueDate(e.target.value)}
+                      onChange={setEDueDate}
                       className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                     />
                   </div>

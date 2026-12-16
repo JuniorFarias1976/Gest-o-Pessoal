@@ -7,6 +7,7 @@ import {
   type Obligation,
 } from '../types/finance';
 import { formatCurrency, formatShortDate, getTodayISO } from '../lib/financeUtils';
+import { DateInput } from './DateInput';
 
 interface PaymentModalProps {
   obligation: Obligation | null;
@@ -113,7 +114,7 @@ export function PaymentModal({
       return;
     }
     if (!BLUEPRINT_LIMITS.DATE_PATTERN.test(paidDate)) {
-      setErrorMsg('Selecione uma data de pagamento válida.');
+      setErrorMsg('Introduza uma data de pagamento válida (DD/MM/AAAA).');
       return;
     }
 
@@ -302,11 +303,10 @@ export function PaymentModal({
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Data do Pagamento *
               </label>
-              <input
-                type="date"
+              <DateInput
                 required
                 value={paidDate}
-                onChange={(e) => setPaidDate(e.target.value)}
+                onChange={setPaidDate}
                 className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
               />
             </div>
