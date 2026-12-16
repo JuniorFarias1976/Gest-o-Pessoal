@@ -1,12 +1,17 @@
-import { BarChart3, Eye, EyeOff, Lock } from 'lucide-react';
+import { BarChart3, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import managementHeroImage from '../assets/images/personal_finance_management_hero_1797421601212.jpg';
-import { loginWithCredentials, type AuthSessionResponse } from '../lib/apiClient';
+import {
+  bootstrapInitialAdmin,
+  loginWithCredentials,
+  type AuthSessionResponse,
+} from '../lib/apiClient';
 import { OfflineIndicator } from './OfflineIndicator';
 
 interface LoginScreenProps {
   appName: string;
   appSubtitle: string;
+  needsAdminSetup: boolean;
   statusLoading: boolean;
   statusError: string | null;
   onRetryStatus: () => void;
@@ -15,6 +20,7 @@ interface LoginScreenProps {
 
 export function LoginScreen({
   appName,
+  needsAdminSetup,
   statusLoading,
   statusError,
   onRetryStatus,
@@ -22,6 +28,10 @@ export function LoginScreen({
 }: LoginScreenProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [setupUsername, setSetupUsername] = useState('Admin');
+  const [setupDisplayName, setSetupDisplayName] = useState('Administrador');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -39,6 +49,38 @@ export function LoginScreen({
       onAuthenticated(session);
     } catch (error) {
       setErrorMsg(error instanceof Error ? error.message : 'Falha ao iniciar sessão.');
+      setSubmitting(false);
+    }
+  };
+
+  const handleBootstrapAdmin = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const cleanUsername = setupUsername.trim();
+    if (cleanUsername.length < 3) {
+      setErrorMsg('O nome de utilizador deve ter pelo menos 3 caracteres.');
+      return;
+    }
+    if (setupPassword.length < 4) {
+      setErrorMsg('A palavra-passe deve ter pelo menos 4 caracteres.');
+      return;
+    }
+    if (setupPassword !== setupConfirmPassword) {
+      setErrorMsg('As palavras-passe não coincidem.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const session = await bootstrapInitialAdmin({
+        username: cleanUsername,
+        displayName: setupDisplayName.trim() || 'Administrador',
+        password: setupPassword,
+      });
+      onAuthenticated(session);
+    } catch (error) {
+      setErrorMsg(
+        error instanceof Error ? error.message : 'Não foi possível configurar o administrador.',
+      );
       setSubmitting(false);
     }
   };
@@ -72,7 +114,7 @@ export function LoginScreen({
 
       <main className="flex-1 flex items-center py-10 px-6">
         <div className="max-w-6xl mx-auto w-full grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
-          {/* Login Card */}
+          {/* Login or First-Run Setup Card */}
           <div className="lg:col-span-5 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-7 sm:p-8 flex flex-col justify-center">
             {statusLoading ? (
               <div className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -94,6 +136,107 @@ export function LoginScreen({
                   Tentar Ligação Novamente
                 </button>
               </div>
+            ) : needsAdminSetup ? (
+              <form onSubmit={handleBootstrapAdmin} className="space-y-4">
+                <div>
+                  <div className="flex items-center gap-2.5 text-base font-bold text-slate-900 dark:text-slate-100">
+                    <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+                    <span>Configurar Conta de Administrador</span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
+                    Defina o utilizador e a palavra-passe iniciais para aceder ao aplicativo em
+                    qualquer dispositivo, sem necessidade de conta Google ou email.
+                  </p>
+                </div>
+
+                {errorMsg && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300"
+                  >
+                    {errorMsg}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Utilizador
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoComplete="username"
+                      value={setupUsername}
+                      onChange={(e) => setSetupUsername(e.target.value)}
+                      placeholder="Admin"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Nome de Exibição
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={setupDisplayName}
+                      onChange={(e) => setSetupDisplayName(e.target.value)}
+                      placeholder="Administrador"
+                      className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Palavra-passe
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="new-password"
+                      value={setupPassword}
+                      onChange={(e) => setSetupPassword(e.target.value)}
+                      placeholder="Mínimo 4 caracteres"
+                      className="w-full px-3.5 py-2.5 pr-10 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      aria-label="Mostrar ou ocultar palavra-passe"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Confirmar Palavra-passe
+                  </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={setupConfirmPassword}
+                    onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                    placeholder="Repita a palavra-passe"
+                    className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-sm font-semibold rounded-lg transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  {submitting ? 'A criar conta...' : 'Criar Administrador e Entrar'}
+                </button>
+              </form>
             ) : (
               <form onSubmit={handleLogin} className="space-y-5">
                 <div className="flex items-center gap-2.5 text-base font-bold text-slate-900 dark:text-slate-100">

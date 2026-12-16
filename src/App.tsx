@@ -5,9 +5,9 @@ import {
   CalendarClock,
   Car,
   CheckCircle2,
-  Cloud,
   CreditCard,
   Dumbbell,
+  HardDrive,
   History,
   KeyRound,
   Layers,
@@ -26,7 +26,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { User as FirebaseUser } from 'firebase/auth';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { AlertsView } from './components/AlertsView';
@@ -73,26 +72,6 @@ import {
   type WorkspaceResponse,
   type WorkspaceRestorePayload,
 } from './lib/apiClient';
-import {
-  connectGoogleCloud,
-  disconnectGoogleCloud,
-  getCurrentCloudUser,
-  pullCloudWorkspace,
-  pushMissingRecordsToCloud,
-  subscribeCloudAuth,
-  subscribeCloudWorkspace,
-  syncCloudCreatePayment,
-  syncCloudDeleteObligation,
-  syncCloudDeletePayment,
-  syncCloudDeleteVehicle,
-  syncCloudDeleteVehicleExpense,
-  syncCloudSaveSettings,
-  syncCloudUpsertObligation,
-  syncCloudUpsertVehicle,
-  syncCloudUpsertVehicleExpense,
-  syncCloudUpsertVehicleExpensesBatch,
-  toCloudUserInfo,
-} from './lib/cloudSync';
 import {
   countSnapshotItems,
   exportBackupJsonFile,
@@ -152,6 +131,7 @@ export default function App() {
   // Session lives strictly in React memory so every app startup displays LoginScreen first
   const [token, setToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [statusLoading, setStatusLoading] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
 
@@ -185,19 +165,10 @@ export default function App() {
   const [ownPwError, setOwnPwError] = useState<string | null>(null);
   const [ownPwSaving, setOwnPwSaving] = useState(false);
 
-  // Cloud sync & backup protection state
+  // Backup modal & silent cross-device refresh throttle
   const [backupModalOpen, setBackupModalOpen] = useState(false);
-  const [cloudUser, setCloudUser] = useState<FirebaseUser | null>(() => getCurrentCloudUser());
-  const [cloudAuthReady, setCloudAuthReady] = useState(false);
-  const [cloudSyncing, setCloudSyncing] = useState(false);
-  const [cloudConnecting, setCloudConnecting] = useState(false);
-  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
-  const [cloudPromptDismissed, setCloudPromptDismissed] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
-  const initialCloudSyncedForTokenRef = useRef<string | null>(null);
-  const cloudSyncInFlightRef = useRef(false);
-  const lastAutoSyncMsRef = useRef(0);
-  const latestWorkspaceRef = useRef<WorkspaceResponse | null>(null);
+  const lastServerRefreshMsRef = useRef(0);
+  const serverRefreshInFlightRef = useRef(false);
 
   const activeEnvironment: EnvironmentTheme = themeOverride ?? appConfig.environmentTheme;
 
@@ -219,6 +190,7 @@ export default function App() {
     setStatusError(null);
     try {
       const status = await fetchAuthStatus();
+      setNeedsAdminSetup(Boolean(status.needsAdminSetup));
       setAppConfig((prev) => ({
         ...prev,
         appName: status.appName || prev.appName,
@@ -238,13 +210,6 @@ export default function App() {
 
   useEffect(() => {
     void refreshAuthStatus();
-  }, []);
-
-  useEffect(() => {
-    return subscribeCloudAuth((fbUser) => {
-      setCloudUser(fbUser);
-      setCloudAuthReady(true);
-    });
   }, []);
 
   const applyWorkspaceState = (
@@ -271,96 +236,12 @@ export default function App() {
     );
   };
 
-  const markPendingCloudSync = (pending: boolean) => {
-    try {
-      if (pending) {
-        window.localStorage.setItem('gp_pending_cloud_sync_v1', '1');
-      } else {
-        window.localStorage.removeItem('gp_pending_cloud_sync_v1');
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
-  const hasPendingCloudSync = (): boolean => {
-    try {
-      return window.localStorage.getItem('gp_pending_cloud_sync_v1') === '1';
-    } catch {
-      return false;
-    }
-  };
-
-  const runBidirectionalCloudSync = async (
-    activeToken: string,
-    fbUser: FirebaseUser,
-    currentWorkspace: WorkspaceResponse,
-  ): Promise<{ pulled: number; uploaded: number; workspace: WorkspaceResponse }> => {
-    if (cloudSyncInFlightRef.current) {
-      return { pulled: 0, uploaded: 0, workspace: currentWorkspace };
-    }
-    cloudSyncInFlightRef.current = true;
-    setCloudSyncing(true);
-    setCloudSyncError(null);
-    try {
-      const cloudSnap = await pullCloudWorkspace(fbUser);
-      const cloudHasItems = countSnapshotItems(cloudSnap) > 0;
-      let mergedWorkspace = currentWorkspace;
-      let pulled = 0;
-
-      if (cloudHasItems || cloudSnap.settings) {
-        const restoreRes = await restoreWorkspaceApi(activeToken, {
-          settings: cloudSnap.settings,
-          obligations: cloudSnap.obligations,
-          payments: cloudSnap.payments,
-          vehicles: cloudSnap.vehicles,
-          vehicleExpenses: cloudSnap.vehicleExpenses,
-          overwriteSettings: countSnapshotItems(currentWorkspace) === 0 && Boolean(cloudSnap.settings),
-          mergeNewer: true,
-        });
-        mergedWorkspace = restoreRes.workspace;
-        pulled =
-          restoreRes.restored.obligations +
-          restoreRes.restored.payments +
-          restoreRes.restored.vehicles +
-          restoreRes.restored.vehicleExpenses;
-        applyWorkspaceState(mergedWorkspace);
-      }
-
-      const { uploaded } = await pushMissingRecordsToCloud(
-        fbUser,
-        {
-          settings: mergedWorkspace.settings,
-          obligations: mergedWorkspace.obligations,
-          payments: mergedWorkspace.payments,
-          vehicles: mergedWorkspace.vehicles ?? [],
-          vehicleExpenses: mergedWorkspace.vehicleExpenses ?? [],
-        },
-        cloudSnap,
-      );
-
-      markPendingCloudSync(false);
-      lastAutoSyncMsRef.current = Date.now();
-      setLastSyncedAt(new Date().toISOString());
-      return { pulled, uploaded, workspace: mergedWorkspace };
-    } catch (error) {
-      markPendingCloudSync(true);
-      setCloudSyncError(
-        'Não foi possível concluir a sincronização com a nuvem. Os seus dados continuam guardados neste dispositivo e serão sincronizados assim que houver ligação.',
-      );
-      throw error;
-    } finally {
-      cloudSyncInFlightRef.current = false;
-      setCloudSyncing(false);
-    }
-  };
-
   const loadWorkspace = async (activeToken: string) => {
     setDataLoading(true);
     try {
       let data = await fetchWorkspace(activeToken);
 
-      // Layer 1: Zero-data-loss auto-recovery from local mirror if server disk was reset
+      // Zero-data-loss auto-migration from local mirror when the server account is empty
       if (countSnapshotItems(data) === 0) {
         const mirror = loadWorkspaceMirror(data.user.username);
         if (mirror && countSnapshotItems(mirror) > 0) {
@@ -371,15 +252,18 @@ export default function App() {
               payments: mirror.payments,
               vehicles: mirror.vehicles,
               vehicleExpenses: mirror.vehicleExpenses,
+              overwriteSettings: true,
+              mergeNewer: true,
             });
             data = restored.workspace;
           } catch (err) {
-            console.warn('Auto-recovery from local mirror skipped:', err);
+            console.warn('Auto-migration from local mirror skipped:', err);
           }
         }
       }
 
       applyWorkspaceState(data);
+      lastServerRefreshMsRef.current = Date.now();
 
       if (data.user.role === 'admin') {
         const usersRes = await fetchAdminUsersApi(activeToken);
@@ -387,127 +271,37 @@ export default function App() {
       } else {
         setAdminUsers([]);
       }
-
-      // Layer 2: Automatic non-destructive Cloud Firestore sync if Google Cloud is already connected
-      const activeCloudUser = getCurrentCloudUser();
-      if (activeCloudUser && activeCloudUser.emailVerified) {
-        initialCloudSyncedForTokenRef.current = activeToken;
-        void runBidirectionalCloudSync(activeToken, activeCloudUser, data).catch((err) => {
-          console.warn('Background cloud sync warning:', err);
-        });
-      }
     } finally {
       setDataLoading(false);
     }
   };
 
-  // Keep a fresh ref to the latest workspace snapshot for event-driven auto-sync
+  // Automatically refresh workspace from the server DB when returning to the app or regaining connectivity
   useEffect(() => {
-    if (!currentUser || !settings) {
-      latestWorkspaceRef.current = null;
-      return;
-    }
-    latestWorkspaceRef.current = {
-      user: currentUser,
-      appConfig,
-      settings,
-      obligations,
-      payments,
-      vehicles,
-      vehicleExpenses,
-    };
-  }, [currentUser, appConfig, settings, obligations, payments, vehicles, vehicleExpenses]);
+    if (!token || token.startsWith('loc_')) return;
 
-  // If Firebase Auth finishes hydrating slightly after login, sync once automatically
-  useEffect(() => {
-    if (
-      !token ||
-      !currentUser ||
-      !settings ||
-      dataLoading ||
-      !cloudAuthReady ||
-      !cloudUser ||
-      !cloudUser.emailVerified ||
-      initialCloudSyncedForTokenRef.current === token
-    ) {
-      return;
-    }
-    initialCloudSyncedForTokenRef.current = token;
-    const currentSnapshot: WorkspaceResponse = {
-      user: currentUser,
-      appConfig,
-      settings,
-      obligations,
-      payments,
-      vehicles,
-      vehicleExpenses,
-    };
-    void runBidirectionalCloudSync(token, cloudUser, currentSnapshot).catch((err) => {
-      console.warn('Deferred cloud sync warning:', err);
-    });
-  }, [token, currentUser, settings, dataLoading, cloudAuthReady, cloudUser]);
-
-  // Live Firestore cross-device subscription: receives changes made on mobile/other devices in real time
-  useEffect(() => {
-    if (
-      !token ||
-      !currentUser ||
-      dataLoading ||
-      !cloudAuthReady ||
-      !cloudUser ||
-      !cloudUser.emailVerified
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    const unsubscribe = subscribeCloudWorkspace(
-      cloudUser,
-      (partial) => {
-        if (cancelled) return;
-        void restoreWorkspaceApi(token, {
-          ...partial,
-          mergeNewer: true,
+    const refreshFromServer = (force: boolean) => {
+      if (serverRefreshInFlightRef.current) return;
+      const elapsed = Date.now() - lastServerRefreshMsRef.current;
+      if (!force && elapsed < 10000) return;
+      serverRefreshInFlightRef.current = true;
+      void fetchWorkspace(token)
+        .then((fresh) => {
+          applyWorkspaceState(fresh, { allowEmptyOverwrite: true });
+          lastServerRefreshMsRef.current = Date.now();
         })
-          .then((res) => {
-            if (cancelled) return;
-            applyWorkspaceState(res.workspace);
-            setLastSyncedAt(new Date().toISOString());
-            setCloudSyncError(null);
-          })
-          .catch((err) => {
-            console.warn('Live cloud merge warning:', err);
-          });
-      },
-      (err) => {
-        console.warn('Live cloud listener warning:', err);
-      },
-    );
-
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [token, currentUser?.id, dataLoading, cloudAuthReady, cloudUser?.uid, cloudUser?.emailVerified]);
-
-  // Auto-reconcile when returning to the app (mobile PWA resume) or regaining internet connection
-  useEffect(() => {
-    if (!token || !cloudAuthReady || !cloudUser || !cloudUser.emailVerified) return;
-
-    const triggerAutoSync = (force: boolean) => {
-      const snap = latestWorkspaceRef.current;
-      if (!snap || cloudSyncInFlightRef.current) return;
-      const elapsed = Date.now() - lastAutoSyncMsRef.current;
-      if (!force && !hasPendingCloudSync() && elapsed < 15000) return;
-      void runBidirectionalCloudSync(token, cloudUser, snap).catch((err) => {
-        console.warn('Auto cloud reconcile warning:', err);
-      });
+        .catch(() => {
+          // Silently ignore transient network issues while offline
+        })
+        .finally(() => {
+          serverRefreshInFlightRef.current = false;
+        });
     };
 
-    const handleOnline = () => triggerAutoSync(true);
+    const handleOnline = () => refreshFromServer(true);
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        triggerAutoSync(false);
+        refreshFromServer(false);
       }
     };
 
@@ -517,10 +311,10 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [token, cloudAuthReady, cloudUser]);
+  }, [token]);
 
   const handleAuthenticated = (session: AuthSessionResponse) => {
-    initialCloudSyncedForTokenRef.current = null;
+    setNeedsAdminSetup(false);
     setToken(session.token);
     setCurrentUser(session.user);
     setAppConfig(session.appConfig);
@@ -709,6 +503,7 @@ export default function App() {
       <LoginScreen
         appName={appConfig.appName}
         appSubtitle={appConfig.appSubtitle}
+        needsAdminSetup={needsAdminSetup}
         statusLoading={statusLoading}
         statusError={statusError}
         onRetryStatus={() => void refreshAuthStatus()}
@@ -740,23 +535,6 @@ export default function App() {
     );
   };
 
-  const mirrorToCloudSafely = (task: (fbUser: FirebaseUser) => Promise<void>) => {
-    const activeFbUser = cloudUser ?? getCurrentCloudUser();
-    if (!activeFbUser || !activeFbUser.emailVerified) return;
-    void task(activeFbUser)
-      .then(() => {
-        setLastSyncedAt(new Date().toISOString());
-        setCloudSyncError(null);
-      })
-      .catch((err) => {
-        console.warn('Cloud mirror warning:', err);
-        markPendingCloudSync(true);
-        setCloudSyncError(
-          'Uma alteração ficou pendente de envio para a nuvem. Clique em "Sincronizar Agora" assim que tiver ligação estável.',
-        );
-      });
-  };
-
   const handleSaveObligation = async (draft: ObligationDraftInput) => {
     if (editingObligation) {
       const res = await updateObligationApi(token, editingObligation.id, draft);
@@ -765,7 +543,6 @@ export default function App() {
         .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
       setObligations(nextObligations);
       updateMirrorAfterMutation({ obligations: nextObligations });
-      mirrorToCloudSafely((fb) => syncCloudUpsertObligation(fb, res.obligation));
     } else {
       const res = await createObligationApi(token, draft);
       const nextObligations = [...obligations, res.obligation].sort((a, b) =>
@@ -773,7 +550,6 @@ export default function App() {
       );
       setObligations(nextObligations);
       updateMirrorAfterMutation({ obligations: nextObligations });
-      mirrorToCloudSafely((fb) => syncCloudUpsertObligation(fb, res.obligation));
     }
   };
 
@@ -784,7 +560,6 @@ export default function App() {
     );
     setObligations(nextObligations);
     updateMirrorAfterMutation({ obligations: nextObligations });
-    mirrorToCloudSafely((fb) => syncCloudUpsertObligation(fb, res.obligation));
   };
 
   const handleConfirmPayment = async (options: {
@@ -805,7 +580,6 @@ export default function App() {
     setObligations(nextObligations);
     setPayments(nextPayments);
     updateMirrorAfterMutation({ obligations: nextObligations, payments: nextPayments });
-    mirrorToCloudSafely((fb) => syncCloudCreatePayment(fb, res.obligation, res.payment));
   };
 
   const handleDeleteObligation = async (id: string) => {
@@ -814,7 +588,6 @@ export default function App() {
     setObligations(nextObligations);
     setConfirmDeleteId(null);
     updateMirrorAfterMutation({ obligations: nextObligations }, true);
-    mirrorToCloudSafely((fb) => syncCloudDeleteObligation(fb, id));
   };
 
   const handleUpdateAlertDays = async (days: number) => {
@@ -826,7 +599,6 @@ export default function App() {
     });
     setSettings(res.settings);
     updateMirrorAfterMutation({ settings: res.settings });
-    mirrorToCloudSafely((fb) => syncCloudSaveSettings(fb, res.settings));
   };
 
   const handleSavePlanSettings = async (updates: {
@@ -838,7 +610,6 @@ export default function App() {
     const res = await saveUserPlanSettings(token, updates);
     setSettings(res.settings);
     updateMirrorAfterMutation({ settings: res.settings });
-    mirrorToCloudSafely((fb) => syncCloudSaveSettings(fb, res.settings));
   };
 
   const handleDeletePayment = async (paymentId: string) => {
@@ -846,7 +617,6 @@ export default function App() {
     const nextPayments = payments.filter((p) => p.id !== paymentId);
     setPayments(nextPayments);
     updateMirrorAfterMutation({ payments: nextPayments }, true);
-    mirrorToCloudSafely((fb) => syncCloudDeletePayment(fb, paymentId));
   };
 
   const handleSeedSamples = async () => {
@@ -858,11 +628,6 @@ export default function App() {
       );
       setObligations(nextObligations);
       updateMirrorAfterMutation({ obligations: nextObligations });
-      mirrorToCloudSafely(async (fb) => {
-        for (const ob of res.obligations) {
-          await syncCloudUpsertObligation(fb, ob);
-        }
-      });
     } finally {
       setSeeding(false);
     }
@@ -874,7 +639,6 @@ export default function App() {
     const nextVehicles = [...vehicles, res.vehicle].sort((a, b) => a.name.localeCompare(b.name));
     setVehicles(nextVehicles);
     updateMirrorAfterMutation({ vehicles: nextVehicles });
-    mirrorToCloudSafely((fb) => syncCloudUpsertVehicle(fb, res.vehicle));
   };
 
   const handleUpdateVehicle = async (id: string, draft: VehicleDraftInput) => {
@@ -884,18 +648,15 @@ export default function App() {
       .sort((a, b) => a.name.localeCompare(b.name));
     setVehicles(nextVehicles);
     updateMirrorAfterMutation({ vehicles: nextVehicles });
-    mirrorToCloudSafely((fb) => syncCloudUpsertVehicle(fb, res.vehicle));
   };
 
   const handleDeleteVehicle = async (id: string) => {
-    const relatedIds = vehicleExpenses.filter((ve) => ve.vehicleId === id).map((ve) => ve.id);
     await deleteVehicleApi(token, id);
     const nextVehicles = vehicles.filter((v) => v.id !== id);
     const nextExpenses = vehicleExpenses.filter((ve) => ve.vehicleId !== id);
     setVehicles(nextVehicles);
     setVehicleExpenses(nextExpenses);
     updateMirrorAfterMutation({ vehicles: nextVehicles, vehicleExpenses: nextExpenses }, true);
-    mirrorToCloudSafely((fb) => syncCloudDeleteVehicle(fb, id, relatedIds));
   };
 
   const handleCreateVehicleExpense = async (draft: VehicleExpenseDraftInput) => {
@@ -905,8 +666,6 @@ export default function App() {
     );
     setVehicleExpenses(nextExpenses);
     updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
-    const parentVeh = vehicles.find((v) => v.id === res.expense.vehicleId);
-    mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpense(fb, res.expense, parentVeh));
   };
 
   const handleCreateVehicleExpensesBatch = async (drafts: VehicleExpenseDraftInput[]) => {
@@ -921,7 +680,6 @@ export default function App() {
     );
     setVehicleExpenses(nextExpenses);
     updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
-    mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpensesBatch(fb, created, vehicles));
   };
 
   const handleUpdateVehicleExpense = async (id: string, draft: VehicleExpenseDraftInput) => {
@@ -931,8 +689,6 @@ export default function App() {
       .sort((a, b) => b.date.localeCompare(a.date));
     setVehicleExpenses(nextExpenses);
     updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
-    const parentVeh = vehicles.find((v) => v.id === res.expense.vehicleId);
-    mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpense(fb, res.expense, parentVeh));
   };
 
   const handleToggleVehicleExpensePaid = async (id: string, isPaid: boolean) => {
@@ -940,8 +696,6 @@ export default function App() {
     const nextExpenses = vehicleExpenses.map((ve) => (ve.id === id ? res.expense : ve));
     setVehicleExpenses(nextExpenses);
     updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
-    const parentVeh = vehicles.find((v) => v.id === res.expense.vehicleId);
-    mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpense(fb, res.expense, parentVeh));
   };
 
   const handlePayVehicleExpenseInstallment = async (
@@ -952,8 +706,6 @@ export default function App() {
     const nextExpenses = vehicleExpenses.map((ve) => (ve.id === id ? res.expense : ve));
     setVehicleExpenses(nextExpenses);
     updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
-    const parentVeh = vehicles.find((v) => v.id === res.expense.vehicleId);
-    mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpense(fb, res.expense, parentVeh));
   };
 
   const handleDeleteVehicleExpense = async (id: string) => {
@@ -961,59 +713,9 @@ export default function App() {
     const nextExpenses = vehicleExpenses.filter((ve) => ve.id !== id);
     setVehicleExpenses(nextExpenses);
     updateMirrorAfterMutation({ vehicleExpenses: nextExpenses }, true);
-    mirrorToCloudSafely((fb) => syncCloudDeleteVehicleExpense(fb, id));
   };
 
-  // Cloud & Backup Handlers
-  const handleConnectGoogleCloud = async () => {
-    setCloudConnecting(true);
-    setCloudSyncError(null);
-    try {
-      const fbUser = await connectGoogleCloud();
-      setCloudUser(fbUser);
-      setCloudPromptDismissed(false);
-      initialCloudSyncedForTokenRef.current = token;
-      const currentSnapshot: WorkspaceResponse = {
-        user: currentUser,
-        appConfig,
-        settings: effectiveSettings,
-        obligations,
-        payments,
-        vehicles,
-        vehicleExpenses,
-      };
-      await runBidirectionalCloudSync(token, fbUser, currentSnapshot);
-    } finally {
-      setCloudConnecting(false);
-    }
-  };
-
-  const handleSyncCloudNow = async (): Promise<{ pulled: number; uploaded: number }> => {
-    const fbUser = cloudUser ?? getCurrentCloudUser();
-    if (!fbUser) {
-      throw new Error('Nenhuma conta Google ligada.');
-    }
-    const currentSnapshot: WorkspaceResponse = {
-      user: currentUser,
-      appConfig,
-      settings: effectiveSettings,
-      obligations,
-      payments,
-      vehicles,
-      vehicleExpenses,
-    };
-    const res = await runBidirectionalCloudSync(token, fbUser, currentSnapshot);
-    return { pulled: res.pulled, uploaded: res.uploaded };
-  };
-
-  const handleDisconnectGoogleCloud = async () => {
-    await disconnectGoogleCloud();
-    setCloudUser(null);
-    setLastSyncedAt(null);
-    setCloudSyncError(null);
-    markPendingCloudSync(false);
-  };
-
+  // Backup Handlers
   const handleExportBackup = () => {
     exportBackupJsonFile(currentUser.username, {
       settings: effectiveSettings,
@@ -1027,12 +729,6 @@ export default function App() {
   const handleImportBackup = async (payload: WorkspaceRestorePayload) => {
     const res = await restoreWorkspaceApi(token, payload);
     applyWorkspaceState(res.workspace);
-    const activeFbUser = cloudUser ?? getCurrentCloudUser();
-    if (activeFbUser && activeFbUser.emailVerified) {
-      void runBidirectionalCloudSync(token, activeFbUser, res.workspace).catch((err) => {
-        console.warn('Cloud sync after import warning:', err);
-      });
-    }
     return res.restored;
   };
 
@@ -1233,7 +929,7 @@ export default function App() {
           )}
         </nav>
 
-        {/* Cloud Backup, Install & Environment Controls inside Sidebar (kept out of top header) */}
+        {/* Backup, Install & Environment Controls inside Sidebar */}
         <div className="px-3 pb-2 space-y-2">
           <button
             type="button"
@@ -1243,8 +939,8 @@ export default function App() {
             }}
             className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
-            <Cloud className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
-            <span className="truncate">Nuvem e Cópia</span>
+            <HardDrive className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+            <span className="truncate">Cópia de Segurança</span>
           </button>
           <PWAInstallButton variant="sidebar" />
           <div className="p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg grid grid-cols-2 gap-1">
@@ -1364,84 +1060,6 @@ export default function App() {
             <div className="bg-white dark:bg-[#111827] border border-slate-300 dark:border-slate-700 rounded-xl px-5 py-3 flex items-center gap-3 text-sm text-slate-800 dark:text-slate-200">
               <Megaphone className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
               <span>{appConfig.maintenanceNotice}</span>
-            </div>
-          )}
-
-          {cloudAuthReady && !cloudUser && !cloudPromptDismissed && (
-            <div className="bg-white dark:bg-[#111827] border border-teal-200 dark:border-teal-800/60 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start sm:items-center gap-3 min-w-0">
-                <Cloud className="w-5 h-5 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5 sm:mt-0" />
-                <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    Sincronize os seus lançamentos entre dispositivos:
-                  </span>{' '}
-                  ligue a mesma conta Google no telemóvel e no computador para partilhar todas as
-                  despesas automaticamente na base de dados na nuvem.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={cloudConnecting || cloudSyncing}
-                  onClick={() => {
-                    void handleConnectGoogleCloud().catch((err) => {
-                      setCloudSyncError(
-                        err instanceof Error
-                          ? err.message
-                          : 'Não foi possível ligar a conta Google neste momento.',
-                      );
-                    });
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                >
-                  <Cloud className="w-3.5 h-3.5" />
-                  {cloudConnecting || cloudSyncing ? 'A ligar...' : 'Ligar Conta Google'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCloudPromptDismissed(true)}
-                  className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg cursor-pointer"
-                  aria-label="Ocultar aviso de sincronização"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {cloudSyncError && (
-            <div
-              role="alert"
-              className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200"
-            >
-              <div className="flex items-center gap-2.5">
-                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                <span>{cloudSyncError}</span>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {cloudUser && (
-                  <button
-                    type="button"
-                    disabled={cloudSyncing}
-                    onClick={() => {
-                      void handleSyncCloudNow().catch(() => {
-                        // Error state already set by runBidirectionalCloudSync
-                      });
-                    }}
-                    className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-semibold rounded-lg transition-colors disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                  >
-                    {cloudSyncing ? 'A sincronizar...' : 'Sincronizar Agora'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setCloudSyncError(null)}
-                  className="p-1 text-amber-700 dark:text-amber-300 hover:opacity-75 cursor-pointer"
-                  aria-label="Fechar aviso"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
             </div>
           )}
 
@@ -1997,18 +1615,12 @@ export default function App() {
       <DataProtectionModal
         isOpen={backupModalOpen}
         onClose={() => setBackupModalOpen(false)}
-        cloudUser={toCloudUserInfo(cloudUser)}
-        cloudSyncing={cloudSyncing}
-        lastSyncedAt={lastSyncedAt}
         recordSummary={{
           obligations: obligations.length,
           payments: payments.length,
           vehicles: vehicles.length,
           vehicleExpenses: vehicleExpenses.length,
         }}
-        onConnectCloud={handleConnectGoogleCloud}
-        onSyncCloudNow={handleSyncCloudNow}
-        onDisconnectCloud={handleDisconnectGoogleCloud}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}
       />
