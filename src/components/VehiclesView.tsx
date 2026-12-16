@@ -1,4 +1,5 @@
 import {
+  BarChart3,
   CalendarClock,
   Car,
   CheckCircle2,
@@ -7,6 +8,7 @@ import {
   Download,
   FileText,
   Fuel,
+  Layers,
   Milestone,
   Pencil,
   Plus,
@@ -38,6 +40,7 @@ interface VehiclesViewProps {
   onUpdateVehicle: (id: string, draft: VehicleDraftInput) => Promise<void>;
   onDeleteVehicle: (id: string) => Promise<void>;
   onCreateExpense: (draft: VehicleExpenseDraftInput) => Promise<void>;
+  onCreateExpensesBatch: (drafts: VehicleExpenseDraftInput[]) => Promise<void>;
   onUpdateExpense: (id: string, draft: VehicleExpenseDraftInput) => Promise<void>;
   onToggleExpensePaid: (id: string, isPaid: boolean) => Promise<void>;
   onPayInstallment: (
@@ -45,6 +48,53 @@ interface VehiclesViewProps {
     options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
   ) => Promise<void>;
   onDeleteExpense: (id: string) => Promise<void>;
+}
+
+interface BatchExpenseRow {
+  rowId: string;
+  category: VehicleExpenseCategory;
+  title: string;
+  provider: string;
+  amount: string;
+  date: string;
+  isPaid: boolean;
+}
+
+function makeBatchRow(
+  category: VehicleExpenseCategory,
+  date: string,
+  title = '',
+): BatchExpenseRow {
+  return {
+    rowId: `row_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    category,
+    title,
+    provider: '',
+    amount: '',
+    date,
+    isPaid: true,
+  };
+}
+
+function getBatchPlaceholder(category: VehicleExpenseCategory, yearStr: string): string {
+  switch (category) {
+    case 'iuc':
+      return `Ex.: IUC Anual ${yearStr}`;
+    case 'insurance':
+      return `Ex.: Seguro Automóvel ${yearStr}`;
+    case 'inspection':
+      return `Ex.: Inspeção Periódica ${yearStr}`;
+    case 'workshop':
+      return 'Ex.: Revisão / Pneus / Travões';
+    case 'fuel':
+      return 'Ex.: Abastecimento Gasóleo';
+    case 'tolls':
+      return 'Ex.: Via Verde / Portagens';
+    case 'installment':
+      return 'Ex.: Prestação Mensal';
+    default:
+      return 'Ex.: Lavagem / Estacionamento / Acessórios';
+  }
 }
 
 const VEHICLE_CATEGORIES: VehicleExpenseCategory[] = [
@@ -127,6 +177,7 @@ export function VehiclesView({
   onUpdateVehicle,
   onDeleteVehicle,
   onCreateExpense,
+  onCreateExpensesBatch,
   onUpdateExpense,
   onToggleExpensePaid,
   onPayInstallment,
@@ -154,8 +205,9 @@ export function VehiclesView({
   const [vError, setVError] = useState<string | null>(null);
   const [vSaving, setVSaving] = useState(false);
 
-  // Expense Modal State
+  // Expense Modal State (Single & Batch Multi-Expense)
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [expenseModalMode, setExpenseModalMode] = useState<'single' | 'batch'>('single');
   const [editingExpense, setEditingExpense] = useState<VehicleExpense | null>(null);
   const [eVehicleId, setEVehicleId] = useState('');
   const [eCategory, setECategory] = useState<VehicleExpenseCategory>('fuel');
@@ -171,7 +223,9 @@ export function VehiclesView({
   const [ePaidInstallments, setEPaidInstallments] = useState('0');
   const [eNotes, setENotes] = useState('');
   const [eError, setEError] = useState<string | null>(null);
+  const [eSuccessNotice, setESuccessNotice] = useState<string | null>(null);
   const [eSaving, setESaving] = useState(false);
+  const [batchRows, setBatchRows] = useState<BatchExpenseRow[]>([]);
 
   // Pay/Abate Installment Modal State
   const [abatingExpense, setAbatingExpense] = useState<VehicleExpense | null>(null);
@@ -311,6 +365,154 @@ export function VehiclesView({
     return map;
   }, [expenses, yearFilter]);
 
+  // Annual General Breakdown across all years for the selected vehicle (or full fleet)
+  const annualBreakdown = useMemo(() => {
+    interface YearRow {
+      year: string;
+      iuc: number;
+      insurance: number;
+      inspection: number;
+      workshop: number;
+      fuelAndTolls: number;
+      installment: number;
+      other: number;
+      total: number;
+      paid: number;
+      pending: number;
+      count: number;
+    }
+
+    const byYear = new Map<string, YearRow>();
+    const vehicleMatches = expenses.filter(
+      (exp) =>
+        effectiveSelectedVehicleId === 'all' || exp.vehicleId === effectiveSelectedVehicleId,
+    );
+
+    for (const exp of vehicleMatches) {
+      const yearStr =
+        (exp.date && exp.date.length >= 4 ? exp.date.slice(0, 4) : '') ||
+        (exp.dueDate && exp.dueDate.length >= 4 ? exp.dueDate.slice(0, 4) : '') ||
+        String(new Date().getFullYear());
+
+      const m = getExpenseMetrics(exp);
+      // For installment plans with contract, use amount already paid so far in annual spent view;
+      // for regular expenses (including single installments), use full expense amount.
+      const annualContribution = m.isPlan ? m.paidAmount : m.totalAmount;
+
+      const cur = byYear.get(yearStr) ?? {
+        year: yearStr,
+        iuc: 0,
+        insurance: 0,
+        inspection: 0,
+        workshop: 0,
+        fuelAndTolls: 0,
+        installment: 0,
+        other: 0,
+        total: 0,
+        paid: 0,
+        pending: 0,
+        count: 0,
+      };
+
+      if (exp.category === 'iuc') cur.iuc += annualContribution;
+      else if (exp.category === 'insurance') cur.insurance += annualContribution;
+      else if (exp.category === 'inspection') cur.inspection += annualContribution;
+      else if (exp.category === 'workshop') cur.workshop += annualContribution;
+      else if (exp.category === 'fuel' || exp.category === 'tolls')
+        cur.fuelAndTolls += annualContribution;
+      else if (exp.category === 'installment') cur.installment += annualContribution;
+      else cur.other += annualContribution;
+
+      cur.total += annualContribution;
+      cur.paid += m.paidAmount;
+      cur.pending += m.isPlan ? 0 : m.pendingAmount;
+      cur.count += 1;
+      byYear.set(yearStr, cur);
+    }
+
+    const rows = Array.from(byYear.values()).sort((a, b) => b.year.localeCompare(a.year));
+    const grandTotal: YearRow = rows.reduce(
+      (acc, r) => ({
+        year: 'Total',
+        iuc: acc.iuc + r.iuc,
+        insurance: acc.insurance + r.insurance,
+        inspection: acc.inspection + r.inspection,
+        workshop: acc.workshop + r.workshop,
+        fuelAndTolls: acc.fuelAndTolls + r.fuelAndTolls,
+        installment: acc.installment + r.installment,
+        other: acc.other + r.other,
+        total: acc.total + r.total,
+        paid: acc.paid + r.paid,
+        pending: acc.pending + r.pending,
+        count: acc.count + r.count,
+      }),
+      {
+        year: 'Total',
+        iuc: 0,
+        insurance: 0,
+        inspection: 0,
+        workshop: 0,
+        fuelAndTolls: 0,
+        installment: 0,
+        other: 0,
+        total: 0,
+        paid: 0,
+        pending: 0,
+        count: 0,
+      },
+    );
+
+    return { rows, grandTotal };
+  }, [expenses, effectiveSelectedVehicleId]);
+
+  // Per-vehicle annual summary for the active year filter (useful when viewing fleet)
+  const perVehicleAnnualSummary = useMemo(() => {
+    return vehicles.map((v) => {
+      let fixedAnnual = 0; // IUC + Seguros + Inspeção
+      let usageAndWorkshop = 0; // Combustíveis + Portagens + Oficinas
+      let installmentsPaid = 0;
+      let other = 0;
+      let total = 0;
+      let count = 0;
+
+      for (const exp of expenses) {
+        if (exp.vehicleId !== v.id) continue;
+        if (yearFilter !== 'all') {
+          const matchesDate = exp.date.startsWith(yearFilter);
+          const matchesDue = exp.dueDate ? exp.dueDate.startsWith(yearFilter) : false;
+          if (!matchesDate && !matchesDue) continue;
+        }
+        const m = getExpenseMetrics(exp);
+        const amt = m.isPlan ? m.paidAmount : m.totalAmount;
+        if (exp.category === 'iuc' || exp.category === 'insurance' || exp.category === 'inspection') {
+          fixedAnnual += amt;
+        } else if (
+          exp.category === 'fuel' ||
+          exp.category === 'tolls' ||
+          exp.category === 'workshop'
+        ) {
+          usageAndWorkshop += amt;
+        } else if (exp.category === 'installment') {
+          installmentsPaid += amt;
+        } else {
+          other += amt;
+        }
+        total += amt;
+        count += 1;
+      }
+
+      return {
+        vehicle: v,
+        fixedAnnual,
+        usageAndWorkshop,
+        installmentsPaid,
+        other,
+        total,
+        count,
+      };
+    });
+  }, [vehicles, expenses, yearFilter]);
+
   const openNewVehicleModal = () => {
     setEditingVehicle(null);
     setVName('');
@@ -361,21 +563,35 @@ export function VehiclesView({
     }
   };
 
-  const openNewExpenseModal = (presetCategory?: VehicleExpenseCategory) => {
+  const getDefaultDateForModal = () => {
+    const today = getTodayISO();
+    if (yearFilter !== 'all' && !today.startsWith(yearFilter)) {
+      return `${yearFilter}-${today.slice(5)}`;
+    }
+    return today;
+  };
+
+  const openNewExpenseModal = (
+    presetCategory?: VehicleExpenseCategory,
+    initialMode: 'single' | 'batch' = 'single',
+  ) => {
     if (vehicles.length === 0) {
       openNewVehicleModal();
       return;
     }
     const defaultVehId =
       effectiveSelectedVehicleId !== 'all' ? effectiveSelectedVehicleId : vehicles[0].id;
-    const cat = presetCategory ?? (categoryFilter !== 'all' ? categoryFilter : 'fuel');
+    const cat = presetCategory ?? (categoryFilter !== 'all' ? categoryFilter : 'iuc');
+    const defaultDate = getDefaultDateForModal();
+
     setEditingExpense(null);
+    setExpenseModalMode(initialMode);
     setEVehicleId(defaultVehId);
     setECategory(cat);
     setETitle('');
     setEProvider('');
     setEAmount('');
-    setEDate(getTodayISO());
+    setEDate(defaultDate);
     setEDueDate('');
     setEIsPaid(cat !== 'installment');
     setEOdometerKm('');
@@ -384,11 +600,20 @@ export function VehiclesView({
     setEPaidInstallments('0');
     setENotes('');
     setEError(null);
+    setESuccessNotice(null);
+
+    // Pre-populate batch rows with IUC, Seguros, and Outros (or chosen category first)
+    const starterCats: VehicleExpenseCategory[] =
+      presetCategory && !['iuc', 'insurance', 'other'].includes(presetCategory)
+        ? [presetCategory, 'iuc', 'insurance']
+        : ['iuc', 'insurance', 'other'];
+    setBatchRows(starterCats.map((c) => makeBatchRow(c, defaultDate)));
     setExpenseModalOpen(true);
   };
 
   const openEditExpenseModal = (exp: VehicleExpense) => {
     setEditingExpense(exp);
+    setExpenseModalMode('single');
     setEVehicleId(exp.vehicleId);
     setECategory(exp.category);
     setETitle(exp.title);
@@ -403,12 +628,43 @@ export function VehiclesView({
     setEPaidInstallments(String(exp.paidInstallments || 0));
     setENotes(exp.notes);
     setEError(null);
+    setESuccessNotice(null);
     setExpenseModalOpen(true);
   };
 
-  const handleSubmitExpense = async (e: FormEvent) => {
-    e.preventDefault();
+  const updateBatchRow = (rowId: string, patch: Partial<BatchExpenseRow>) => {
+    setBatchRows((prev) => prev.map((r) => (r.rowId === rowId ? { ...r, ...patch } : r)));
+  };
+
+  const addBatchRow = (category: VehicleExpenseCategory) => {
+    const defaultDate = getDefaultDateForModal();
+    setBatchRows((prev) => [...prev, makeBatchRow(category, defaultDate)]);
+  };
+
+  const removeBatchRow = (rowId: string) => {
+    setBatchRows((prev) => (prev.length > 1 ? prev.filter((r) => r.rowId !== rowId) : prev));
+  };
+
+  const batchSummary = useMemo(() => {
+    let validCount = 0;
+    let totalAmount = 0;
+    let paidAmount = 0;
+    let pendingAmount = 0;
+    for (const row of batchRows) {
+      const amt = Number(row.amount.replace(',', '.'));
+      if (Number.isFinite(amt) && amt > 0) {
+        validCount += 1;
+        totalAmount += amt;
+        if (row.isPaid) paidAmount += amt;
+        else pendingAmount += amt;
+      }
+    }
+    return { validCount, totalAmount, paidAmount, pendingAmount };
+  }, [batchRows]);
+
+  const submitSingleExpense = async (keepOpenForNext: boolean) => {
     setEError(null);
+    setESuccessNotice(null);
     if (!eVehicleId) {
       setEError('Selecione o veículo.');
       return;
@@ -467,16 +723,97 @@ export function VehiclesView({
     try {
       if (editingExpense) {
         await onUpdateExpense(editingExpense.id, draft);
+        setExpenseModalOpen(false);
+        setEditingExpense(null);
       } else {
         await onCreateExpense(draft);
+        if (keepOpenForNext) {
+          setETitle('');
+          setEProvider('');
+          setEAmount('');
+          setEDueDate('');
+          setEOdometerKm('');
+          setENotes('');
+          setESuccessNotice(
+            `Despesa "${draft.title}" (${formatCurrency(draft.amount, currency)}) registada. Pode adicionar a próxima.`,
+          );
+        } else {
+          setExpenseModalOpen(false);
+          setEditingExpense(null);
+        }
       }
-      setExpenseModalOpen(false);
-      setEditingExpense(null);
     } catch (err) {
       setEError(err instanceof Error ? err.message : 'Erro ao guardar gasto.');
     } finally {
       setESaving(false);
     }
+  };
+
+  const handleSubmitBatchExpenses = async (e: FormEvent) => {
+    e.preventDefault();
+    setEError(null);
+    setESuccessNotice(null);
+
+    if (!eVehicleId) {
+      setEError('Selecione o veículo.');
+      return;
+    }
+
+    const drafts: VehicleExpenseDraftInput[] = [];
+    for (let i = 0; i < batchRows.length; i++) {
+      const row = batchRows[i];
+      const hasAnyValue =
+        row.amount.trim() !== '' || row.title.trim() !== '' || row.provider.trim() !== '';
+      if (!hasAnyValue) continue;
+
+      const parsedAmount = Number(row.amount.replace(',', '.'));
+      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        setEError(
+          `Na linha ${i + 1} (${VEHICLE_CATEGORY_META[row.category].shortLabel}), indique um valor válido superior a zero.`,
+        );
+        return;
+      }
+
+      const rowDate = row.date || getTodayISO();
+      const rowYear = rowDate.slice(0, 4);
+      const fallbackTitle = `${VEHICLE_CATEGORY_META[row.category].shortLabel} ${rowYear}`;
+
+      drafts.push({
+        vehicleId: eVehicleId,
+        category: row.category,
+        title: row.title.trim() || fallbackTitle,
+        provider: row.provider.trim(),
+        amount: parsedAmount,
+        date: rowDate,
+        dueDate: '',
+        isPaid: row.isPaid,
+        odometerKm: 0,
+        downPayment: 0,
+        totalInstallments: 0,
+        paidInstallments: 0,
+        notes: '',
+      });
+    }
+
+    if (drafts.length === 0) {
+      setEError('Preencha o valor de pelo menos uma despesa para guardar.');
+      return;
+    }
+
+    setESaving(true);
+    try {
+      await onCreateExpensesBatch(drafts);
+      setExpenseModalOpen(false);
+    } catch (err) {
+      setEError(err instanceof Error ? err.message : 'Erro ao guardar as despesas.');
+    } finally {
+      setESaving(false);
+    }
+  };
+
+  const handleSubmitExpense = async (e: FormEvent) => {
+    e.preventDefault();
+    await submitSingleExpense(false);
   };
 
   const openAbateModal = (exp: VehicleExpense) => {
@@ -648,7 +985,17 @@ export function VehiclesView({
 
           <button
             type="button"
-            onClick={() => openNewExpenseModal()}
+            onClick={() => openNewExpenseModal(undefined, 'batch')}
+            disabled={vehicles.length === 0}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 rounded-lg hover:bg-teal-100 dark:hover:bg-teal-900/60 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <Layers className="w-4 h-4" />
+            Várias Despesas
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openNewExpenseModal(undefined, 'single')}
             disabled={vehicles.length === 0}
             className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 text-white text-xs font-semibold rounded-lg transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
@@ -815,13 +1162,14 @@ export function VehiclesView({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Total de Gastos
+            {yearFilter === 'all' ? 'Total Geral de Gastos' : `Total Gasto em ${yearFilter}`}
           </span>
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
             {formatCurrency(summary.totalAll, currency)}
           </p>
           <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
             Já pago: {formatCurrency(summary.totalPaid, currency)}
+            {yearFilter !== 'all' ? ` · ${formatCurrency(summary.totalAll / 12, currency)}/mês` : ''}
           </span>
         </div>
 
@@ -859,7 +1207,7 @@ export function VehiclesView({
 
         <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Impostos, Seguros e Oficinas
+            IUC, Seguros, Inspeção e Oficinas
           </span>
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
             {formatCurrency(summary.ownershipAndMaintenance, currency)}
@@ -869,6 +1217,229 @@ export function VehiclesView({
           </span>
         </div>
       </div>
+
+      {/* Annual General Spending Overview (Resumo Geral Anual do Veículo) */}
+      {vehicles.length > 0 && (
+        <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <BarChart3 className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Resumo Geral Anual{' '}
+                  {effectiveSelectedVehicleId === 'all'
+                    ? '(Todos os Veículos)'
+                    : `— ${vehicleById.get(effectiveSelectedVehicleId)?.name ?? 'Veículo'}`}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Visão consolidada por ano de IUC, Seguros, Inspeção, Oficinas, Combustíveis,
+                  Prestações e Outros
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-transparent dark:border-slate-800 rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setYearFilter('all')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    yearFilter === 'all'
+                      ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  Todos
+                </button>
+                {availableYears.map((yr) => (
+                  <button
+                    key={yr}
+                    type="button"
+                    onClick={() => setYearFilter(yr)}
+                    className={`px-2.5 py-1 text-xs font-mono font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      yearFilter === yr
+                        ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {yr}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => openNewExpenseModal(undefined, 'batch')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Lançar Despesas Anuais
+              </button>
+            </div>
+          </div>
+
+          {annualBreakdown.rows.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+              Registe despesas de IUC, Seguros, Inspeção ou outros gastos para ver os totais anuais
+              do veículo aqui.
+            </div>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 px-5">Ano</th>
+                      <th className="py-2.5 px-3 text-right">IUC</th>
+                      <th className="py-2.5 px-3 text-right">Seguros</th>
+                      <th className="py-2.5 px-3 text-right">Inspeção</th>
+                      <th className="py-2.5 px-3 text-right">Oficinas</th>
+                      <th className="py-2.5 px-3 text-right">Comb. / Port.</th>
+                      <th className="py-2.5 px-3 text-right">Prestações</th>
+                      <th className="py-2.5 px-3 text-right">Outros</th>
+                      <th className="py-2.5 px-4 text-right">Total Anual</th>
+                      <th className="py-2.5 px-5 text-right">Média / Mês</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                    {annualBreakdown.rows.map((row) => {
+                      const isActiveYear = yearFilter === row.year;
+                      return (
+                        <tr
+                          key={row.year}
+                          onClick={() =>
+                            setYearFilter((prev) => (prev === row.year ? 'all' : row.year))
+                          }
+                          className={`transition-colors cursor-pointer ${
+                            isActiveYear
+                              ? 'bg-teal-50/60 dark:bg-teal-950/30'
+                              : 'hover:bg-slate-50/70 dark:hover:bg-slate-900/60'
+                          }`}
+                          title="Clique para filtrar os registos por este ano"
+                        >
+                          <td className="py-3 px-5 font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            <span>{row.year}</span>
+                            <span className="ml-2 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              {row.count} {row.count === 1 ? 'desp.' : 'desp.'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {row.iuc > 0 ? formatCurrency(row.iuc, currency) : '—'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {row.insurance > 0 ? formatCurrency(row.insurance, currency) : '—'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {row.inspection > 0 ? formatCurrency(row.inspection, currency) : '—'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {row.workshop > 0 ? formatCurrency(row.workshop, currency) : '—'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {row.fuelAndTolls > 0 ? formatCurrency(row.fuelAndTolls, currency) : '—'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {row.installment > 0 ? formatCurrency(row.installment, currency) : '—'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {row.other > 0 ? formatCurrency(row.other, currency) : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            {formatCurrency(row.total, currency)}
+                          </td>
+                          <td className="py-3 px-5 text-right font-mono tabular-nums text-teal-700 dark:text-teal-400 font-semibold whitespace-nowrap">
+                            {formatCurrency(row.total / 12, currency)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  {annualBreakdown.rows.length > 1 && (
+                    <tfoot>
+                      <tr className="border-t-2 border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/90 text-xs font-bold">
+                        <td className="py-3 px-5 text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          Total Geral ({annualBreakdown.rows.length} anos)
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {formatCurrency(annualBreakdown.grandTotal.iuc, currency)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {formatCurrency(annualBreakdown.grandTotal.insurance, currency)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {formatCurrency(annualBreakdown.grandTotal.inspection, currency)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {formatCurrency(annualBreakdown.grandTotal.workshop, currency)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {formatCurrency(annualBreakdown.grandTotal.fuelAndTolls, currency)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {formatCurrency(annualBreakdown.grandTotal.installment, currency)}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {formatCurrency(annualBreakdown.grandTotal.other, currency)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          {formatCurrency(annualBreakdown.grandTotal.total, currency)}
+                        </td>
+                        <td className="py-3 px-5 text-right font-mono tabular-nums text-teal-700 dark:text-teal-400 whitespace-nowrap">
+                          {formatCurrency(
+                            annualBreakdown.grandTotal.total / (annualBreakdown.rows.length * 12),
+                            currency,
+                          )}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+
+              {/* Per-vehicle comparison strip when multiple vehicles exist and viewing fleet */}
+              {effectiveSelectedVehicleId === 'all' && vehicles.length > 1 && (
+                <div className="border-t border-slate-200 dark:border-slate-800 px-5 py-3.5 bg-slate-50/50 dark:bg-slate-900/40">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Totais por Veículo ({yearFilter === 'all' ? 'Todos os anos' : `Ano ${yearFilter}`})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {perVehicleAnnualSummary.map((item) => (
+                      <button
+                        key={item.vehicle.id}
+                        type="button"
+                        onClick={() => setSelectedVehicleId(item.vehicle.id)}
+                        className="text-left p-3 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 hover:border-teal-600/60 dark:hover:border-teal-500/60 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {item.vehicle.name}
+                          </span>
+                          <span className="text-xs font-mono font-bold tabular-nums text-teal-700 dark:text-teal-400 shrink-0">
+                            {formatCurrency(item.total, currency)}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          <span>
+                            IUC/Seg./Insp.: {formatCurrency(item.fixedAnnual, currency)}
+                          </span>
+                          <span>{formatCurrency(item.total / 12, currency)}/mês</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="px-5 py-2.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400">
+                Clique numa linha de ano para filtrar todos os registos. Nas prestações com contrato
+                contabiliza-se o valor já pago (entrada e parcelas abatidas).
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Dedicated Installment Financing Section (Prestações da Compra) */}
       {(installmentPlans.length > 0 || (categoryFilter === 'installment' && vehicles.length > 0)) && (
@@ -1574,7 +2145,7 @@ export function VehiclesView({
         </div>
       )}
 
-      {/* Vehicle Expense Modal */}
+      {/* Vehicle Expense Modal (Single & Batch Multi-Expense) */}
       {expenseModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-black/75 flex items-center justify-center p-4 overflow-y-auto"
@@ -1582,305 +2153,607 @@ export function VehiclesView({
           aria-modal="true"
           aria-labelledby="vexp-modal-title"
         >
-          <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl w-full max-w-lg overflow-hidden my-4">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <h2
-                id="vexp-modal-title"
-                className="text-base font-bold text-slate-900 dark:text-slate-100"
-              >
-                {editingExpense ? 'Editar Gasto do Veículo' : 'Registar Gasto do Veículo'}
-              </h2>
+          <div
+            className={`bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl w-full overflow-hidden my-4 ${
+              !editingExpense && expenseModalMode === 'batch' ? 'max-w-3xl' : 'max-w-lg'
+            }`}
+          >
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <div>
+                <h2
+                  id="vexp-modal-title"
+                  className="text-base font-bold text-slate-900 dark:text-slate-100"
+                >
+                  {editingExpense
+                    ? 'Editar Gasto do Veículo'
+                    : expenseModalMode === 'batch'
+                      ? 'Registar Várias Despesas do Veículo'
+                      : 'Registar Gasto do Veículo'}
+                </h2>
+                {!editingExpense && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {expenseModalMode === 'batch'
+                      ? 'Adicione IUC, Seguros, Inspeção, Oficinas e outros gastos de uma só vez para acompanhar os totais anuais'
+                      : 'Registe uma despesa detalhada ou plano de prestações da compra'}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setExpenseModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg cursor-pointer"
+                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg cursor-pointer shrink-0"
                 aria-label="Fechar"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSubmitExpense} className="p-6 space-y-4">
-              {eError && (
-                <div
-                  role="alert"
-                  className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300"
-                >
-                  {eError}
-                </div>
-              )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Veículo *
-                  </label>
-                  <select
-                    required
-                    value={eVehicleId}
-                    onChange={(e) => setEVehicleId(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                  >
-                    {vehicles.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name} {v.plate ? `(${v.plate})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Tipo de Gasto *
-                  </label>
-                  <select
-                    value={eCategory}
-                    onChange={(e) => {
-                      const next = e.target.value as VehicleExpenseCategory;
-                      setECategory(next);
-                      if (next === 'installment' && !eTotalInstallments) {
-                        setETotalInstallments('60');
-                        setEIsPaid(false);
-                      }
+            {!editingExpense && (
+              <div className="px-6 pt-4">
+                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpenseModalMode('single');
+                      setEError(null);
+                      setESuccessNotice(null);
                     }}
-                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    className={`py-1.5 px-3 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      expenseModalMode === 'single'
+                        ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
                   >
-                    {VEHICLE_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {VEHICLE_CATEGORY_META[cat].label}
-                      </option>
-                    ))}
-                  </select>
+                    Gasto Único / Prestação
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpenseModalMode('batch');
+                      setEError(null);
+                      setESuccessNotice(null);
+                    }}
+                    className={`py-1.5 px-3 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      expenseModalMode === 'batch'
+                        ? 'bg-white dark:bg-[#111827] text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Várias Despesas (IUC, Seguros, Outros...)
+                  </button>
                 </div>
               </div>
+            )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Descrição *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={eTitle}
-                  onChange={(e) => setETitle(e.target.value)}
-                  placeholder={
-                    eCategory === 'installment'
-                      ? 'Ex.: Financiamento Compra Automóvel'
-                      : 'Ex.: IUC Anual 2026 / Revisão 60.000 km / Gasóleo'
-                  }
-                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                />
-              </div>
+            {!editingExpense && expenseModalMode === 'batch' ? (
+              <form
+                onSubmit={handleSubmitBatchExpenses}
+                className="p-6 space-y-4 max-h-[82vh] overflow-y-auto"
+              >
+                {eError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300"
+                  >
+                    {eError}
+                  </div>
+                )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Veículo *
+                    </label>
+                    <select
+                      required
+                      value={eVehicleId}
+                      onChange={(e) => setEVehicleId(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    >
+                      {vehicles.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} {v.plate ? `(${v.plate})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Pode adicionar quantas despesas quiser (inclusive várias da mesma categoria ou
+                    de anos diferentes). Linhas em branco são ignoradas.
+                  </div>
+                </div>
+
+                {/* Quick-add category buttons */}
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                    Adicionar linha rápida:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {VEHICLE_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => addBatchRow(cat)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-teal-50 dark:hover:bg-teal-950/60 hover:text-teal-800 dark:hover:text-teal-300 border border-slate-200 dark:border-slate-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3 h-3" />
+                        {VEHICLE_CATEGORY_META[cat].shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Multi-row entries */}
+                <div className="space-y-2.5">
+                  {batchRows.map((row, idx) => {
+                    const yearHint = (row.date || getTodayISO()).slice(0, 4);
+                    return (
+                      <div
+                        key={row.rowId}
+                        className="p-3 rounded-lg bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                          <div className="sm:col-span-3">
+                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                              {idx + 1}. Tipo de Gasto
+                            </label>
+                            <select
+                              value={row.category}
+                              onChange={(e) =>
+                                updateBatchRow(row.rowId, {
+                                  category: e.target.value as VehicleExpenseCategory,
+                                })
+                              }
+                              className="w-full px-2.5 py-2 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                            >
+                              {VEHICLE_CATEGORIES.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {VEHICLE_CATEGORY_META[cat].shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="sm:col-span-4">
+                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                              Descrição
+                            </label>
+                            <input
+                              type="text"
+                              value={row.title}
+                              onChange={(e) =>
+                                updateBatchRow(row.rowId, { title: e.target.value })
+                              }
+                              placeholder={getBatchPlaceholder(row.category, yearHint)}
+                              className="w-full px-2.5 py-2 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                              Valor ({currency}) *
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={row.amount}
+                              onChange={(e) =>
+                                updateBatchRow(row.rowId, { amount: e.target.value })
+                              }
+                              placeholder="0.00"
+                              className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3 flex items-end gap-1.5">
+                            <div className="flex-1 min-w-0">
+                              <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                                Data
+                              </label>
+                              <input
+                                type="date"
+                                value={row.date}
+                                onChange={(e) =>
+                                  updateBatchRow(row.rowId, { date: e.target.value })
+                                }
+                                className="w-full px-2 py-2 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                              />
+                            </div>
+                            {batchRows.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => removeBatchRow(row.rowId)}
+                                className="p-2 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer shrink-0"
+                                aria-label={`Remover linha ${idx + 1}`}
+                                title="Remover linha"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <input
+                            type="text"
+                            value={row.provider}
+                            onChange={(e) =>
+                              updateBatchRow(row.rowId, { provider: e.target.value })
+                            }
+                            placeholder="Entidade / Seguradora / Oficina (opcional)"
+                            className="flex-1 min-w-[180px] px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                          />
+                          <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none whitespace-nowrap">
+                            <input
+                              type="checkbox"
+                              checked={row.isPaid}
+                              onChange={(e) =>
+                                updateBatchRow(row.rowId, { isPaid: e.target.checked })
+                              }
+                              className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-teal-700 focus:ring-teal-600"
+                            />
+                            Pago
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Live Batch Total Strip */}
+                <div className="p-3.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/80 dark:border-teal-900/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                      Total do Lote ({batchSummary.validCount}{' '}
+                      {batchSummary.validCount === 1 ? 'despesa' : 'despesas'})
+                    </span>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                      Pago: {formatCurrency(batchSummary.paidAmount, currency)} · Pendente:{' '}
+                      {formatCurrency(batchSummary.pendingAmount, currency)}
+                    </span>
+                  </div>
+                  <span className="text-lg font-bold font-mono tabular-nums text-teal-800 dark:text-teal-300">
+                    {formatCurrency(batchSummary.totalAmount, currency)}
+                  </span>
+                </div>
+
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => addBatchRow('other')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Adicionar Mais Uma Despesa
+                  </button>
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setExpenseModalOpen(false)}
+                      className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={eSaving || batchSummary.validCount === 0}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      {eSaving
+                        ? 'A guardar...'
+                        : batchSummary.validCount > 1
+                          ? `Guardar ${batchSummary.validCount} Despesas`
+                          : 'Guardar Despesa'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            ) : (
+              <form
+                onSubmit={handleSubmitExpense}
+                className="p-6 space-y-4 max-h-[82vh] overflow-y-auto"
+              >
+                {eError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300"
+                  >
+                    {eError}
+                  </div>
+                )}
+
+                {eSuccessNotice && (
+                  <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 text-xs text-emerald-800 dark:text-emerald-300">
+                    {eSuccessNotice}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Veículo *
+                    </label>
+                    <select
+                      required
+                      value={eVehicleId}
+                      onChange={(e) => setEVehicleId(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    >
+                      {vehicles.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} {v.plate ? `(${v.plate})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Tipo de Gasto *
+                    </label>
+                    <select
+                      value={eCategory}
+                      onChange={(e) => {
+                        const next = e.target.value as VehicleExpenseCategory;
+                        setECategory(next);
+                        if (next === 'installment' && !eTotalInstallments) {
+                          setETotalInstallments('60');
+                          setEIsPaid(false);
+                        }
+                      }}
+                      className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    >
+                      {VEHICLE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {VEHICLE_CATEGORY_META[cat].label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    {eCategory === 'installment'
-                      ? 'Financeira / Banco'
-                      : 'Entidade / Oficina / Posto'}
+                    Descrição *
                   </label>
                   <input
                     type="text"
-                    value={eProvider}
-                    onChange={(e) => setEProvider(e.target.value)}
+                    required
+                    value={eTitle}
+                    onChange={(e) => setETitle(e.target.value)}
                     placeholder={
                       eCategory === 'installment'
-                        ? 'Ex.: Santander Consumer / Credibom'
-                        : 'Ex.: Finanças / Norauto / Galp / Via Verde'
+                        ? 'Ex.: Financiamento Compra Automóvel'
+                        : 'Ex.: IUC Anual 2026 / Revisão 60.000 km / Gasóleo'
                     }
                     className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                   />
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {eCategory === 'installment'
+                        ? 'Financeira / Banco'
+                        : 'Entidade / Oficina / Posto'}
+                    </label>
+                    <input
+                      type="text"
+                      value={eProvider}
+                      onChange={(e) => setEProvider(e.target.value)}
+                      placeholder={
+                        eCategory === 'installment'
+                          ? 'Ex.: Santander Consumer / Credibom'
+                          : 'Ex.: Finanças / Norauto / Galp / Via Verde'
+                      }
+                      className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {eCategory === 'installment'
+                        ? `Valor de Cada Prestação (${currency}) *`
+                        : `Valor (${currency}) *`}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={eAmount}
+                      onChange={(e) => setEAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full px-3.5 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Installment Financing Fields */}
+                {eCategory === 'installment' && (
+                  <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                        Condições das Prestações da Compra
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Valor de Entrada ({currency})
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={eDownPayment}
+                          onChange={(e) => setEDownPayment(e.target.value)}
+                          placeholder="0.00"
+                          className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Prestações Contratadas
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="600"
+                          value={eTotalInstallments}
+                          onChange={(e) => setETotalInstallments(e.target.value)}
+                          placeholder="Ex.: 60"
+                          className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Já Pagas / Abatidas
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={eTotalInstallments ? Number(eTotalInstallments) : 600}
+                          value={ePaidInstallments}
+                          onChange={(e) => setEPaidInstallments(e.target.value)}
+                          placeholder="0"
+                          className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                        />
+                      </div>
+                    </div>
+
+                    {modalInstallmentPreview && (
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-2 text-[11px]">
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400 block">
+                            Total Contrato
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">
+                            {formatCurrency(modalInstallmentPreview.totalContract, currency)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400 block">
+                            Já Pago (c/ Entrada)
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                            {formatCurrency(modalInstallmentPreview.paidSoFar, currency)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 dark:text-slate-400 block">
+                            Em Falta ({modalInstallmentPreview.remainingCount}x)
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-amber-700 dark:text-amber-400">
+                            {formatCurrency(modalInstallmentPreview.remainingBalance, currency)}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {eCategory === 'installment' ? 'Data do Contrato *' : 'Data do Gasto *'}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={eDate}
+                      onChange={(e) => setEDate(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {eCategory === 'installment' ? 'Próximo Vencimento' : 'Vencimento (opcional)'}
+                    </label>
+                    <input
+                      type="date"
+                      value={eDueDate}
+                      onChange={(e) => setEDueDate(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Quilometragem (km)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={eOdometerKm}
+                      onChange={(e) => setEOdometerKm(e.target.value)}
+                      placeholder="Ex.: 84500"
+                      className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    {eCategory === 'installment'
-                      ? `Valor de Cada Prestação (${currency}) *`
-                      : `Valor (${currency}) *`}
+                    Notas
                   </label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    required
-                    value={eAmount}
-                    onChange={(e) => setEAmount(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-3.5 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
+                    type="text"
+                    value={eNotes}
+                    onChange={(e) => setENotes(e.target.value)}
+                    placeholder="Detalhes adicionais, nº contrato, taxa, etc."
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                   />
                 </div>
-              </div>
 
-              {/* Installment Financing Fields */}
-              {eCategory === 'installment' && (
-                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      Condições das Prestações da Compra
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        Valor de Entrada ({currency})
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={eDownPayment}
-                        onChange={(e) => setEDownPayment(e.target.value)}
-                        placeholder="0.00"
-                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        Prestações Contratadas
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="600"
-                        value={eTotalInstallments}
-                        onChange={(e) => setETotalInstallments(e.target.value)}
-                        placeholder="Ex.: 60"
-                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        Já Pagas / Abatidas
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        max={eTotalInstallments ? Number(eTotalInstallments) : 600}
-                        value={ePaidInstallments}
-                        onChange={(e) => setEPaidInstallments(e.target.value)}
-                        placeholder="0"
-                        className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                      />
-                    </div>
-                  </div>
+                {!(eCategory === 'installment' && Number(eTotalInstallments) > 0) && (
+                  <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={eIsPaid}
+                      onChange={(e) => setEIsPaid(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-teal-700 focus:ring-teal-600"
+                    />
+                    Gasto já pago / liquidado (desmarque se estiver pendente ou agendado)
+                  </label>
+                )}
 
-                  {modalInstallmentPreview && (
-                    <div className="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-2 text-[11px]">
-                      <div>
-                        <span className="text-slate-500 dark:text-slate-400 block">
-                          Total Contrato
-                        </span>
-                        <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100">
-                          {formatCurrency(modalInstallmentPreview.totalContract, currency)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 dark:text-slate-400 block">
-                          Já Pago (c/ Entrada)
-                        </span>
-                        <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
-                          {formatCurrency(modalInstallmentPreview.paidSoFar, currency)}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 dark:text-slate-400 block">
-                          Em Falta ({modalInstallmentPreview.remainingCount}x)
-                        </span>
-                        <span className="font-mono tabular-nums font-bold text-amber-700 dark:text-amber-400">
-                          {formatCurrency(modalInstallmentPreview.remainingBalance, currency)}
-                        </span>
-                      </div>
-                    </div>
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setExpenseModalOpen(false)}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  {!editingExpense && eCategory !== 'installment' && (
+                    <button
+                      type="button"
+                      disabled={eSaving}
+                      onClick={() => void submitSingleExpense(true)}
+                      className="px-3.5 py-2 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 border border-teal-200 dark:border-teal-800 rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      Guardar e Adicionar Outro
+                    </button>
                   )}
+                  <button
+                    type="submit"
+                    disabled={eSaving}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    {eSaving
+                      ? 'A guardar...'
+                      : editingExpense
+                        ? 'Guardar Alterações'
+                        : 'Registar Gasto'}
+                  </button>
                 </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    {eCategory === 'installment' ? 'Data do Contrato *' : 'Data do Gasto *'}
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={eDate}
-                    onChange={(e) => setEDate(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    {eCategory === 'installment' ? 'Próximo Vencimento' : 'Vencimento (opcional)'}
-                  </label>
-                  <input
-                    type="date"
-                    value={eDueDate}
-                    onChange={(e) => setEDueDate(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Quilometragem (km)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={eOdometerKm}
-                    onChange={(e) => setEOdometerKm(e.target.value)}
-                    placeholder="Ex.: 84500"
-                    className="w-full px-3 py-2 text-sm font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Notas
-                </label>
-                <input
-                  type="text"
-                  value={eNotes}
-                  onChange={(e) => setENotes(e.target.value)}
-                  placeholder="Detalhes adicionais, nº contrato, taxa, etc."
-                  className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
-                />
-              </div>
-
-              {!(eCategory === 'installment' && Number(eTotalInstallments) > 0) && (
-                <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={eIsPaid}
-                    onChange={(e) => setEIsPaid(e.target.checked)}
-                    className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-teal-700 focus:ring-teal-600"
-                  />
-                  Gasto já pago / liquidado (desmarque se estiver pendente ou agendado)
-                </label>
-              )}
-
-              <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setExpenseModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={eSaving}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg disabled:opacity-60 cursor-pointer"
-                >
-                  {eSaving
-                    ? 'A guardar...'
-                    : editingExpense
-                      ? 'Guardar Alterações'
-                      : 'Registar Gasto'}
-                </button>
-              </div>
-            </form>
+              </form>
+            )}
           </div>
         </div>
       )}

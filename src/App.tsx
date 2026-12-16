@@ -765,6 +765,24 @@ export default function App() {
     mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpense(fb, res.expense, parentVeh));
   };
 
+  const handleCreateVehicleExpensesBatch = async (drafts: VehicleExpenseDraftInput[]) => {
+    if (drafts.length === 0) return;
+    const created: VehicleExpense[] = [];
+    for (const draft of drafts) {
+      const res = await createVehicleExpenseApi(token, draft);
+      created.push(res.expense);
+    }
+    const nextExpenses = [...created, ...vehicleExpenses].sort((a, b) =>
+      b.date.localeCompare(a.date),
+    );
+    setVehicleExpenses(nextExpenses);
+    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
+    for (const exp of created) {
+      const parentVeh = vehicles.find((v) => v.id === exp.vehicleId);
+      mirrorToCloudSafely((fb) => syncCloudUpsertVehicleExpense(fb, exp, parentVeh));
+    }
+  };
+
   const handleUpdateVehicleExpense = async (id: string, draft: VehicleExpenseDraftInput) => {
     const res = await updateVehicleExpenseApi(token, id, draft);
     const nextExpenses = vehicleExpenses
@@ -1248,6 +1266,7 @@ export default function App() {
               onUpdateVehicle={handleUpdateVehicle}
               onDeleteVehicle={handleDeleteVehicle}
               onCreateExpense={handleCreateVehicleExpense}
+              onCreateExpensesBatch={handleCreateVehicleExpensesBatch}
               onUpdateExpense={handleUpdateVehicleExpense}
               onToggleExpensePaid={handleToggleVehicleExpensePaid}
               onPayInstallment={handlePayVehicleExpenseInstallment}
