@@ -50,6 +50,7 @@ export function ObligationModal({
   const [totalInstallments, setTotalInstallments] = useState('12');
   const [paidInstallments, setPaidInstallments] = useState('0');
   const [interestRateMonthly, setInterestRateMonthly] = useState('0');
+  const [startDate, setStartDate] = useState(getTodayISO());
   const [nextDueDate, setNextDueDate] = useState(getTodayISO());
   const [alertDaysBefore, setAlertDaysBefore] = useState(String(defaultAlertDays));
   const [status, setStatus] = useState<ObligationStatus>('active');
@@ -71,6 +72,7 @@ export function ObligationModal({
       setTotalInstallments(String(editing.totalInstallments));
       setPaidInstallments(String(editing.paidInstallments));
       setInterestRateMonthly(String(editing.interestRateMonthly));
+      setStartDate(editing.startDate ?? '');
       setNextDueDate(editing.nextDueDate);
       setAlertDaysBefore(String(editing.alertDaysBefore));
       setStatus(editing.status);
@@ -87,6 +89,7 @@ export function ObligationModal({
       setTotalInstallments('12');
       setPaidInstallments('0');
       setInterestRateMonthly('0');
+      setStartDate(getTodayISO());
       setNextDueDate(getTodayISO());
       setAlertDaysBefore(String(defaultAlertDays));
       setStatus('active');
@@ -159,6 +162,11 @@ export function ObligationModal({
       return;
     }
 
+    if (startDate.trim() !== '' && !BLUEPRINT_LIMITS.DATE_PATTERN.test(startDate)) {
+      setErrorMsg('Introduza uma data de início de contrato válida (DD/MM/AAAA).');
+      return;
+    }
+
     if (!BLUEPRINT_LIMITS.DATE_PATTERN.test(nextDueDate)) {
       setErrorMsg('Introduza uma data de vencimento válida (DD/MM/AAAA).');
       return;
@@ -195,6 +203,7 @@ export function ObligationModal({
         totalInstallments: totInst,
         paidInstallments: paidInst,
         interestRateMonthly: interest,
+        startDate: startDate.trim(),
         nextDueDate,
         alertDaysBefore: alertDays,
         status,
@@ -502,7 +511,18 @@ export function ObligationModal({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Data de Início do Contrato
+              </label>
+              <DateInput
+                value={startDate}
+                onChange={setStartDate}
+                className={inputMonoClass}
+              />
+            </div>
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 Próximo Vencimento *

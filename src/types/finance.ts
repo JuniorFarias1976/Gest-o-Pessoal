@@ -84,6 +84,7 @@ export interface Obligation {
   totalInstallments: number;
   paidInstallments: number;
   interestRateMonthly: number;
+  startDate: string; // YYYY-MM-DD or ''
   nextDueDate: string; // YYYY-MM-DD
   alertDaysBefore: number;
   status: ObligationStatus;

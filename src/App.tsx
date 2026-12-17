@@ -383,6 +383,12 @@ export default function App() {
     const years = new Set<string>();
     years.add(String(new Date().getFullYear()));
     for (const ob of obligations) {
+      if (ob.startDate && ob.startDate.length >= 4) {
+        const contractStartYear = Number(ob.startDate.slice(0, 4));
+        if (Number.isFinite(contractStartYear)) {
+          years.add(String(contractStartYear));
+        }
+      }
       if (ob.nextDueDate && ob.nextDueDate.length >= 4) {
         const startYear = Number(ob.nextDueDate.slice(0, 4));
         if (Number.isFinite(startYear)) {
@@ -415,6 +421,7 @@ export default function App() {
 
   const obligationMatchesYear = (ob: Obligation, targetYearStr: string): boolean => {
     if (targetYearStr === 'all') return true;
+    if (ob.startDate && ob.startDate.startsWith(targetYearStr)) return true;
     if (ob.nextDueDate.startsWith(targetYearStr)) return true;
     const obPayments = paymentsByObligation.get(ob.id);
     if (obPayments?.some((p) => p.paidDate.startsWith(targetYearStr))) return true;
@@ -1390,6 +1397,14 @@ export default function App() {
                                         <>
                                           <span aria-hidden="true">·</span>
                                           <span>{ob.provider}</span>
+                                        </>
+                                      )}
+                                      {ob.startDate && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums">
+                                            Início: {formatShortDate(ob.startDate)}
+                                          </span>
                                         </>
                                       )}
                                       {ob.kind === 'installment' && (ob.downPayment ?? 0) > 0 && (

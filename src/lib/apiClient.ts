@@ -133,6 +133,7 @@ export interface ObligationDraftInput {
   totalInstallments: number;
   paidInstallments: number;
   interestRateMonthly: number;
+  startDate?: string;
   nextDueDate: string;
   alertDaysBefore: number;
   status: ObligationStatus;
@@ -369,6 +370,7 @@ function docToObligation(id: string, data: DocumentData): Obligation {
     totalInstallments: Number(data.totalInstallments ?? 0),
     paidInstallments: Number(data.paidInstallments ?? 0),
     interestRateMonthly: Number(data.interestRateMonthly ?? 0),
+    startDate: normalizeOptionalDateString(data.startDate),
     nextDueDate: normalizeDateString(data.nextDueDate, todayISO()),
     alertDaysBefore: Number(data.alertDaysBefore ?? 5),
     status: VALID_STATUSES.includes(data.status) ? data.status : 'active',
@@ -467,6 +469,7 @@ function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraft
   const interestRateMonthly = roundMoney(
     clampNumber(draft.interestRateMonthly, 0, BLUEPRINT_LIMITS.MAX_INTEREST),
   );
+  const startDate = normalizeOptionalDateString(draft.startDate);
   const nextDueDate = normalizeDateString(draft.nextDueDate, todayISO());
   const alertDaysBefore = Math.round(
     clampNumber(draft.alertDaysBefore, 0, BLUEPRINT_LIMITS.MAX_ALERT_DAYS),
@@ -494,6 +497,7 @@ function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraft
     totalInstallments,
     paidInstallments,
     interestRateMonthly,
+    startDate,
     nextDueDate,
     alertDaysBefore,
     status,
@@ -1286,6 +1290,7 @@ export async function updateObligationApi(
       totalInstallments: clean.totalInstallments,
       paidInstallments: clean.paidInstallments,
       interestRateMonthly: clean.interestRateMonthly,
+      startDate: clean.startDate,
       nextDueDate: clean.nextDueDate,
       alertDaysBefore: clean.alertDaysBefore,
       status: clean.status,
@@ -1446,6 +1451,7 @@ export async function seedSamplesApi(_token: string): Promise<{ obligations: Obl
       totalInstallments: 0,
       paidInstallments: 3,
       interestRateMonthly: 1.9,
+      startDate: addMonthsISO(baseDate, -3),
       nextDueDate: addMonthsISO(baseDate, 0),
       alertDaysBefore: 5,
       status: 'active',
@@ -1463,6 +1469,7 @@ export async function seedSamplesApi(_token: string): Promise<{ obligations: Obl
       totalInstallments: 12,
       paidInstallments: 4,
       interestRateMonthly: 0.8,
+      startDate: addMonthsISO(baseDate, -4),
       nextDueDate: addMonthsISO(baseDate, 1),
       alertDaysBefore: 5,
       status: 'active',
@@ -1480,6 +1487,7 @@ export async function seedSamplesApi(_token: string): Promise<{ obligations: Obl
       totalInstallments: 0,
       paidInstallments: 6,
       interestRateMonthly: 0,
+      startDate: '',
       nextDueDate: addMonthsISO(baseDate, 0),
       alertDaysBefore: 3,
       status: 'active',

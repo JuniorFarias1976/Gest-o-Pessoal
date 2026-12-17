@@ -194,6 +194,11 @@ export function PaymentModal({
                 <span className="font-mono font-medium text-slate-900 dark:text-slate-100 tabular-nums">
                   {formatShortDate(obligation.nextDueDate)}
                 </span>
+                {obligation.startDate && (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block font-mono tabular-nums mt-0.5">
+                    Início do contrato: {formatShortDate(obligation.startDate)}
+                  </span>
+                )}
               </div>
               {isDebt && (
                 <div className="text-right">

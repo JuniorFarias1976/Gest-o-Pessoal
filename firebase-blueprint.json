@@ -302,6 +302,12 @@
           "type": "number",
           "description": "Taxa de juro mensal (%)."
         },
+        "startDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10,
+          "description": "Data de inicio do contrato ou financiamento (YYYY-MM-DD ou vazio)."
+        },
         "nextDueDate": {
           "type": "string",
           "minLength": 10,

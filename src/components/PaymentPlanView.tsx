@@ -91,6 +91,7 @@ export function PaymentPlanView({
   const [debtAlreadyPaidAmount, setDebtAlreadyPaidAmount] = useState('0');
   const [paidAmountManuallyEdited, setPaidAmountManuallyEdited] = useState(false);
   const [debtInterestRate, setDebtInterestRate] = useState('0');
+  const [debtStartDate, setDebtStartDate] = useState(getTodayISO());
   const [debtNextDueDate, setDebtNextDueDate] = useState(getTodayISO());
   const [debtNotes, setDebtNotes] = useState('');
   const [debtSaving, setDebtSaving] = useState(false);
@@ -185,6 +186,7 @@ export function PaymentPlanView({
     setDebtAlreadyPaidAmount('0');
     setPaidAmountManuallyEdited(false);
     setDebtInterestRate('0');
+    setDebtStartDate(getTodayISO());
     setDebtNextDueDate(getTodayISO());
     setDebtNotes('');
     setDebtError(null);
@@ -357,6 +359,10 @@ export function PaymentPlanView({
       setDebtError('O valor da parcela deve ser superior a zero.');
       return;
     }
+    if (debtStartDate.trim() !== '' && !BLUEPRINT_LIMITS.DATE_PATTERN.test(debtStartDate)) {
+      setDebtError('Introduza uma data válida no formato DD/MM/AAAA para a data de início do contrato.');
+      return;
+    }
     if (!BLUEPRINT_LIMITS.DATE_PATTERN.test(debtNextDueDate)) {
       setDebtError('Introduza uma data válida no formato DD/MM/AAAA para o próximo vencimento.');
       return;
@@ -379,6 +385,7 @@ export function PaymentPlanView({
         totalInstallments: parsedTotalInstallments,
         paidInstallments: parsedPaidInstallments,
         interestRateMonthly: Math.max(0, parseFloat(debtInterestRate) || 0),
+        startDate: debtStartDate.trim(),
         nextDueDate: debtNextDueDate,
         alertDaysBefore: settings.defaultAlertDays,
         status: isAlreadyPaidOff ? 'paid_off' : 'active',
@@ -593,6 +600,15 @@ export function PaymentPlanView({
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {CATEGORY_META[ob.category].shortLabel}
                         {ob.provider ? ` · ${ob.provider}` : ''}
+                        {ob.startDate && (
+                          <>
+                            {' · '}
+                            Início:{' '}
+                            <span className="font-mono tabular-nums">
+                              {formatShortDate(ob.startDate)}
+                            </span>
+                          </>
+                        )}
                         {(ob.downPayment ?? 0) > 0 && (
                           <>
                             {' · '}
@@ -1222,7 +1238,30 @@ export function PaymentPlanView({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Data de Início do Contrato
+                  </label>
+                  <DateInput
+                    value={debtStartDate}
+                    onChange={setDebtStartDate}
+                    className={inputMonoClass}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Próximo Vencimento *
+                  </label>
+                  <DateInput
+                    required
+                    value={debtNextDueDate}
+                    onChange={setDebtNextDueDate}
+                    className={inputMonoClass}
+                  />
+                </div>
+
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Categoria
@@ -1240,18 +1279,6 @@ export function PaymentPlanView({
                         </option>
                       ))}
                   </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Próximo Vencimento *
-                  </label>
-                  <DateInput
-                    required
-                    value={debtNextDueDate}
-                    onChange={setDebtNextDueDate}
-                    className={inputMonoClass}
-                  />
                 </div>
 
                 <div>
