@@ -1,13 +1,11 @@
-import { BarChart3, ExternalLink, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { BarChart3, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import managementHeroImage from '../assets/images/personal_finance_management_hero_1797421601212.jpg';
 import {
-  AuthProviderNotEnabledError,
   bootstrapInitialAdmin,
   loginWithCredentials,
   type AuthSessionResponse,
 } from '../lib/apiClient';
-import { FIREBASE_AUTH_PROVIDERS_URL } from '../lib/firebase';
 import { OfflineIndicator } from './OfflineIndicator';
 
 interface LoginScreenProps {
@@ -37,13 +35,11 @@ export function LoginScreen({
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [needsProviderEnable, setNeedsProviderEnable] = useState(false);
   const [heroImageError, setHeroImageError] = useState(false);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setNeedsProviderEnable(false);
     setSubmitting(true);
     try {
       const session = await loginWithCredentials({
@@ -52,9 +48,6 @@ export function LoginScreen({
       });
       onAuthenticated(session);
     } catch (error) {
-      if (error instanceof AuthProviderNotEnabledError) {
-        setNeedsProviderEnable(true);
-      }
       setErrorMsg(error instanceof Error ? error.message : 'Falha ao iniciar sessão.');
       setSubmitting(false);
     }
@@ -63,16 +56,13 @@ export function LoginScreen({
   const handleBootstrapAdmin = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setNeedsProviderEnable(false);
     const cleanUsername = setupUsername.trim();
-    if (!/^[a-zA-Z0-9_.-]{2,40}$/.test(cleanUsername)) {
-      setErrorMsg(
-        'O nome de utilizador deve ter 2 a 40 caracteres (letras, números, ponto, hífen ou _).',
-      );
+    if (cleanUsername.length < 3) {
+      setErrorMsg('O nome de utilizador deve ter pelo menos 3 caracteres.');
       return;
     }
-    if (setupPassword.length < 6) {
-      setErrorMsg('A palavra-passe deve ter pelo menos 6 caracteres.');
+    if (setupPassword.length < 4) {
+      setErrorMsg('A palavra-passe deve ter pelo menos 4 caracteres.');
       return;
     }
     if (setupPassword !== setupConfirmPassword) {
@@ -88,39 +78,12 @@ export function LoginScreen({
       });
       onAuthenticated(session);
     } catch (error) {
-      if (error instanceof AuthProviderNotEnabledError) {
-        setNeedsProviderEnable(true);
-      }
       setErrorMsg(
         error instanceof Error ? error.message : 'Não foi possível configurar o administrador.',
       );
       setSubmitting(false);
     }
   };
-
-  const renderProviderHelp = () =>
-    needsProviderEnable ? (
-      <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200 space-y-2 leading-relaxed">
-        <p className="font-semibold">Passo único de ativação (Firebase Console):</p>
-        <ol className="list-decimal list-inside space-y-1">
-          <li>Abra o painel de métodos de início de sessão abaixo.</li>
-          <li>
-            Clique em <strong>Email/Password</strong>, ative a primeira opção e clique em{' '}
-            <strong>Guardar</strong>.
-          </li>
-          <li>Volte aqui e clique novamente no botão para entrar.</li>
-        </ol>
-        <a
-          href={FIREBASE_AUTH_PROVIDERS_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 font-semibold text-teal-800 dark:text-teal-300 underline underline-offset-2"
-        >
-          Abrir Firebase Console (Email/Password)
-          <ExternalLink className="w-3.5 h-3.5" />
-        </a>
-      </div>
-    ) : null;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0b101b] flex flex-col justify-between transition-colors">
@@ -181,9 +144,8 @@ export function LoginScreen({
                     <span>Configurar Conta de Administrador</span>
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
-                    Defina o utilizador e a palavra-passe iniciais para aceder e sincronizar os
-                    seus dados em tempo real entre telemóvel e computador, sem conta Google ou
-                    email.
+                    Defina o utilizador e a palavra-passe iniciais para aceder ao aplicativo em
+                    qualquer dispositivo, sem necessidade de conta Google ou email.
                   </p>
                 </div>
 
@@ -195,8 +157,6 @@ export function LoginScreen({
                     {errorMsg}
                   </div>
                 )}
-
-                {renderProviderHelp()}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -239,7 +199,7 @@ export function LoginScreen({
                       autoComplete="new-password"
                       value={setupPassword}
                       onChange={(e) => setSetupPassword(e.target.value)}
-                      placeholder="Mínimo 6 caracteres"
+                      placeholder="Mínimo 4 caracteres"
                       className="w-full px-3.5 py-2.5 pr-10 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                     />
                     <button
@@ -292,8 +252,6 @@ export function LoginScreen({
                     {errorMsg}
                   </div>
                 )}
-
-                {renderProviderHelp()}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">

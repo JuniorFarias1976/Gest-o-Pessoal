@@ -63,7 +63,7 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api/],
           runtimeCaching: [
             {
-              urlPattern: ({url}) => url.pathname.startsWith('/api/'),
+              urlPattern: /^\/api\/.*/i,
               handler: 'NetworkOnly',
             },
             {

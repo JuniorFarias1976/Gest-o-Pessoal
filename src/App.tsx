@@ -18,7 +18,6 @@ import {
   PauseCircle,
   Pencil,
   Plus,
-  RefreshCw,
   Search,
   Shield,
   Smartphone,
@@ -59,8 +58,6 @@ import {
   restoreWorkspaceApi,
   saveUserPlanSettings,
   seedSamplesApi,
-  signOutSession,
-  subscribeWorkspaceLive,
   toggleVehicleExpensePaidApi,
   updateAdminCredentialsApi,
   updateAdminUserApi,
@@ -75,7 +72,12 @@ import {
   type WorkspaceResponse,
   type WorkspaceRestorePayload,
 } from './lib/apiClient';
-import { clearLegacyLocalDataOnce, exportBackupJsonFile } from './lib/persistentMirror';
+import {
+  countSnapshotItems,
+  exportBackupJsonFile,
+  loadWorkspaceMirror,
+  saveWorkspaceMirror,
+} from './lib/persistentMirror';
 import {
   computePaymentPlan,
   formatCurrency,
@@ -165,7 +167,6 @@ export default function App() {
 
   // Backup modal & silent cross-device refresh throttle
   const [backupModalOpen, setBackupModalOpen] = useState(false);
-  const [manualRefreshing, setManualRefreshing] = useState(false);
   const lastServerRefreshMsRef = useRef(0);
   const serverRefreshInFlightRef = useRef(false);
 
@@ -208,11 +209,13 @@ export default function App() {
   };
 
   useEffect(() => {
-    clearLegacyLocalDataOnce();
     void refreshAuthStatus();
   }, []);
 
-  const applyWorkspaceState = (data: WorkspaceResponse) => {
+  const applyWorkspaceState = (
+    data: WorkspaceResponse,
+    options?: { allowEmptyOverwrite?: boolean },
+  ) => {
     setCurrentUser(data.user);
     setAppConfig(data.appConfig);
     setSettings(data.settings);
@@ -220,12 +223,45 @@ export default function App() {
     setPayments(data.payments);
     setVehicles(data.vehicles ?? []);
     setVehicleExpenses(data.vehicleExpenses ?? []);
+    saveWorkspaceMirror(
+      data.user.username,
+      {
+        settings: data.settings,
+        obligations: data.obligations,
+        payments: data.payments,
+        vehicles: data.vehicles ?? [],
+        vehicleExpenses: data.vehicleExpenses ?? [],
+      },
+      options,
+    );
   };
 
   const loadWorkspace = async (activeToken: string) => {
     setDataLoading(true);
     try {
-      const data = await fetchWorkspace(activeToken);
+      let data = await fetchWorkspace(activeToken);
+
+      // Zero-data-loss auto-migration from local mirror when the server account is empty
+      if (countSnapshotItems(data) === 0) {
+        const mirror = loadWorkspaceMirror(data.user.username);
+        if (mirror && countSnapshotItems(mirror) > 0) {
+          try {
+            const restored = await restoreWorkspaceApi(activeToken, {
+              settings: mirror.settings,
+              obligations: mirror.obligations,
+              payments: mirror.payments,
+              vehicles: mirror.vehicles,
+              vehicleExpenses: mirror.vehicleExpenses,
+              overwriteSettings: true,
+              mergeNewer: true,
+            });
+            data = restored.workspace;
+          } catch (err) {
+            console.warn('Auto-migration from local mirror skipped:', err);
+          }
+        }
+      }
+
       applyWorkspaceState(data);
       lastServerRefreshMsRef.current = Date.now();
 
@@ -240,63 +276,40 @@ export default function App() {
     }
   };
 
-  const refreshWorkspaceFromServer = async (
-    activeToken: string,
-    options?: { force?: boolean; showSpinner?: boolean },
-  ) => {
-    if (serverRefreshInFlightRef.current) return;
-    const elapsed = Date.now() - lastServerRefreshMsRef.current;
-    if (!options?.force && elapsed < 4000) return;
-
-    serverRefreshInFlightRef.current = true;
-    if (options?.showSpinner) setManualRefreshing(true);
-    try {
-      const fresh = await fetchWorkspace(activeToken);
-      applyWorkspaceState(fresh);
-      lastServerRefreshMsRef.current = Date.now();
-      if (fresh.user.role === 'admin') {
-        const usersRes = await fetchAdminUsersApi(activeToken);
-        setAdminUsers(usersRes.users);
-      }
-    } catch {
-      // Silently ignore transient network blips during background refresh
-    } finally {
-      serverRefreshInFlightRef.current = false;
-      if (options?.showSpinner) setManualRefreshing(false);
-    }
-  };
-
-  // Real-time Firestore sync across all devices (mobile <-> computer)
+  // Automatically refresh workspace from the server DB when returning to the app or regaining connectivity
   useEffect(() => {
-    if (!token) return;
+    if (!token || token.startsWith('loc_')) return;
 
-    const unsubscribe = subscribeWorkspaceLive(token, {
-      onAccount: (user, nextSettings) => {
-        setCurrentUser(user);
-        setSettings(nextSettings);
-      },
-      onAppConfig: (nextConfig) => {
-        setAppConfig(nextConfig);
-      },
-      onObligations: (nextObligations) => {
-        setObligations(nextObligations);
-      },
-      onPayments: (nextPayments) => {
-        setPayments(nextPayments);
-      },
-      onVehicles: (nextVehicles) => {
-        setVehicles(nextVehicles);
-      },
-      onVehicleExpenses: (nextExpenses) => {
-        setVehicleExpenses(nextExpenses);
-      },
-      onAccountRevoked: () => {
-        handleSignOut();
-      },
-    });
+    const refreshFromServer = (force: boolean) => {
+      if (serverRefreshInFlightRef.current) return;
+      const elapsed = Date.now() - lastServerRefreshMsRef.current;
+      if (!force && elapsed < 10000) return;
+      serverRefreshInFlightRef.current = true;
+      void fetchWorkspace(token)
+        .then((fresh) => {
+          applyWorkspaceState(fresh, { allowEmptyOverwrite: true });
+          lastServerRefreshMsRef.current = Date.now();
+        })
+        .catch(() => {
+          // Silently ignore transient network issues while offline
+        })
+        .finally(() => {
+          serverRefreshInFlightRef.current = false;
+        });
+    };
 
+    const handleOnline = () => refreshFromServer(true);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshFromServer(false);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      unsubscribe();
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [token]);
 
@@ -311,7 +324,6 @@ export default function App() {
   };
 
   const handleSignOut = () => {
-    void signOutSession();
     setToken(null);
     setCurrentUser(null);
     setSettings(null);
@@ -500,31 +512,54 @@ export default function App() {
     );
   }
 
+  const updateMirrorAfterMutation = (
+    next: {
+      settings?: UserPlanSettings;
+      obligations?: Obligation[];
+      payments?: PaymentRecord[];
+      vehicles?: Vehicle[];
+      vehicleExpenses?: VehicleExpense[];
+    },
+    allowEmptyOverwrite = false,
+  ) => {
+    saveWorkspaceMirror(
+      currentUser.username,
+      {
+        settings: next.settings ?? effectiveSettings,
+        obligations: next.obligations ?? obligations,
+        payments: next.payments ?? payments,
+        vehicles: next.vehicles ?? vehicles,
+        vehicleExpenses: next.vehicleExpenses ?? vehicleExpenses,
+      },
+      { allowEmptyOverwrite },
+    );
+  };
+
   const handleSaveObligation = async (draft: ObligationDraftInput) => {
     if (editingObligation) {
       const res = await updateObligationApi(token, editingObligation.id, draft);
-      setObligations((prev) =>
-        prev
-          .map((o) => (o.id === editingObligation.id ? res.obligation : o))
-          .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
-      );
+      const nextObligations = obligations
+        .map((o) => (o.id === editingObligation.id ? res.obligation : o))
+        .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
+      setObligations(nextObligations);
+      updateMirrorAfterMutation({ obligations: nextObligations });
     } else {
       const res = await createObligationApi(token, draft);
-      setObligations((prev) =>
-        [...prev.filter((o) => o.id !== res.obligation.id), res.obligation].sort((a, b) =>
-          a.nextDueDate.localeCompare(b.nextDueDate),
-        ),
+      const nextObligations = [...obligations, res.obligation].sort((a, b) =>
+        a.nextDueDate.localeCompare(b.nextDueDate),
       );
+      setObligations(nextObligations);
+      updateMirrorAfterMutation({ obligations: nextObligations });
     }
   };
 
   const handleCreateObligationDirect = async (draft: ObligationDraftInput) => {
     const res = await createObligationApi(token, draft);
-    setObligations((prev) =>
-      [...prev.filter((o) => o.id !== res.obligation.id), res.obligation].sort((a, b) =>
-        a.nextDueDate.localeCompare(b.nextDueDate),
-      ),
+    const nextObligations = [...obligations, res.obligation].sort((a, b) =>
+      a.nextDueDate.localeCompare(b.nextDueDate),
     );
+    setObligations(nextObligations);
+    updateMirrorAfterMutation({ obligations: nextObligations });
   };
 
   const handleConfirmPayment = async (options: {
@@ -536,22 +571,23 @@ export default function App() {
   }) => {
     if (!payingObligation) return;
     const res = await payObligationApi(token, payingObligation.id, options);
-    setObligations((prev) =>
-      prev
-        .map((o) => (o.id === res.obligation.id ? res.obligation : o))
-        .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
+    const nextObligations = obligations
+      .map((o) => (o.id === res.obligation.id ? res.obligation : o))
+      .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
+    const nextPayments = [res.payment, ...payments].sort((a, b) =>
+      b.paidDate.localeCompare(a.paidDate),
     );
-    setPayments((prev) =>
-      [res.payment, ...prev.filter((p) => p.id !== res.payment.id)].sort((a, b) =>
-        b.paidDate.localeCompare(a.paidDate),
-      ),
-    );
+    setObligations(nextObligations);
+    setPayments(nextPayments);
+    updateMirrorAfterMutation({ obligations: nextObligations, payments: nextPayments });
   };
 
   const handleDeleteObligation = async (id: string) => {
     await deleteObligationApi(token, id);
-    setObligations((prev) => prev.filter((o) => o.id !== id));
+    const nextObligations = obligations.filter((o) => o.id !== id);
+    setObligations(nextObligations);
     setConfirmDeleteId(null);
+    updateMirrorAfterMutation({ obligations: nextObligations }, true);
   };
 
   const handleUpdateAlertDays = async (days: number) => {
@@ -562,6 +598,7 @@ export default function App() {
       currency: effectiveSettings.currency,
     });
     setSettings(res.settings);
+    updateMirrorAfterMutation({ settings: res.settings });
   };
 
   const handleSavePlanSettings = async (updates: {
@@ -572,23 +609,25 @@ export default function App() {
   }) => {
     const res = await saveUserPlanSettings(token, updates);
     setSettings(res.settings);
+    updateMirrorAfterMutation({ settings: res.settings });
   };
 
   const handleDeletePayment = async (paymentId: string) => {
     await deletePaymentApi(token, paymentId);
-    setPayments((prev) => prev.filter((p) => p.id !== paymentId));
+    const nextPayments = payments.filter((p) => p.id !== paymentId);
+    setPayments(nextPayments);
+    updateMirrorAfterMutation({ payments: nextPayments }, true);
   };
 
   const handleSeedSamples = async () => {
     setSeeding(true);
     try {
       const res = await seedSamplesApi(token);
-      setObligations((prev) => {
-        const ids = new Set(res.obligations.map((o) => o.id));
-        return [...prev.filter((o) => !ids.has(o.id)), ...res.obligations].sort((a, b) =>
-          a.nextDueDate.localeCompare(b.nextDueDate),
-        );
-      });
+      const nextObligations = [...obligations, ...res.obligations].sort((a, b) =>
+        a.nextDueDate.localeCompare(b.nextDueDate),
+      );
+      setObligations(nextObligations);
+      updateMirrorAfterMutation({ obligations: nextObligations });
     } finally {
       setSeeding(false);
     }
@@ -597,35 +636,36 @@ export default function App() {
   // Vehicle Handlers
   const handleCreateVehicle = async (draft: VehicleDraftInput) => {
     const res = await createVehicleApi(token, draft);
-    setVehicles((prev) =>
-      [...prev.filter((v) => v.id !== res.vehicle.id), res.vehicle].sort((a, b) =>
-        a.name.localeCompare(b.name),
-      ),
-    );
+    const nextVehicles = [...vehicles, res.vehicle].sort((a, b) => a.name.localeCompare(b.name));
+    setVehicles(nextVehicles);
+    updateMirrorAfterMutation({ vehicles: nextVehicles });
   };
 
   const handleUpdateVehicle = async (id: string, draft: VehicleDraftInput) => {
     const res = await updateVehicleApi(token, id, draft);
-    setVehicles((prev) =>
-      prev
-        .map((v) => (v.id === id ? res.vehicle : v))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-    );
+    const nextVehicles = vehicles
+      .map((v) => (v.id === id ? res.vehicle : v))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    setVehicles(nextVehicles);
+    updateMirrorAfterMutation({ vehicles: nextVehicles });
   };
 
   const handleDeleteVehicle = async (id: string) => {
     await deleteVehicleApi(token, id);
-    setVehicles((prev) => prev.filter((v) => v.id !== id));
-    setVehicleExpenses((prev) => prev.filter((ve) => ve.vehicleId !== id));
+    const nextVehicles = vehicles.filter((v) => v.id !== id);
+    const nextExpenses = vehicleExpenses.filter((ve) => ve.vehicleId !== id);
+    setVehicles(nextVehicles);
+    setVehicleExpenses(nextExpenses);
+    updateMirrorAfterMutation({ vehicles: nextVehicles, vehicleExpenses: nextExpenses }, true);
   };
 
   const handleCreateVehicleExpense = async (draft: VehicleExpenseDraftInput) => {
     const res = await createVehicleExpenseApi(token, draft);
-    setVehicleExpenses((prev) =>
-      [res.expense, ...prev.filter((ve) => ve.id !== res.expense.id)].sort((a, b) =>
-        b.date.localeCompare(a.date),
-      ),
+    const nextExpenses = [res.expense, ...vehicleExpenses].sort((a, b) =>
+      b.date.localeCompare(a.date),
     );
+    setVehicleExpenses(nextExpenses);
+    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
   };
 
   const handleCreateVehicleExpensesBatch = async (drafts: VehicleExpenseDraftInput[]) => {
@@ -635,26 +675,27 @@ export default function App() {
       const res = await createVehicleExpenseApi(token, draft);
       created.push(res.expense);
     }
-    const ids = new Set(created.map((e) => e.id));
-    setVehicleExpenses((prev) =>
-      [...created, ...prev.filter((ve) => !ids.has(ve.id))].sort((a, b) =>
-        b.date.localeCompare(a.date),
-      ),
+    const nextExpenses = [...created, ...vehicleExpenses].sort((a, b) =>
+      b.date.localeCompare(a.date),
     );
+    setVehicleExpenses(nextExpenses);
+    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
   };
 
   const handleUpdateVehicleExpense = async (id: string, draft: VehicleExpenseDraftInput) => {
     const res = await updateVehicleExpenseApi(token, id, draft);
-    setVehicleExpenses((prev) =>
-      prev
-        .map((ve) => (ve.id === id ? res.expense : ve))
-        .sort((a, b) => b.date.localeCompare(a.date)),
-    );
+    const nextExpenses = vehicleExpenses
+      .map((ve) => (ve.id === id ? res.expense : ve))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    setVehicleExpenses(nextExpenses);
+    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
   };
 
   const handleToggleVehicleExpensePaid = async (id: string, isPaid: boolean) => {
     const res = await toggleVehicleExpensePaidApi(token, id, isPaid);
-    setVehicleExpenses((prev) => prev.map((ve) => (ve.id === id ? res.expense : ve)));
+    const nextExpenses = vehicleExpenses.map((ve) => (ve.id === id ? res.expense : ve));
+    setVehicleExpenses(nextExpenses);
+    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
   };
 
   const handlePayVehicleExpenseInstallment = async (
@@ -662,12 +703,16 @@ export default function App() {
     options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
   ) => {
     const res = await payVehicleExpenseInstallmentApi(token, id, options);
-    setVehicleExpenses((prev) => prev.map((ve) => (ve.id === id ? res.expense : ve)));
+    const nextExpenses = vehicleExpenses.map((ve) => (ve.id === id ? res.expense : ve));
+    setVehicleExpenses(nextExpenses);
+    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
   };
 
   const handleDeleteVehicleExpense = async (id: string) => {
     await deleteVehicleExpenseApi(token, id);
-    setVehicleExpenses((prev) => prev.filter((ve) => ve.id !== id));
+    const nextExpenses = vehicleExpenses.filter((ve) => ve.id !== id);
+    setVehicleExpenses(nextExpenses);
+    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses }, true);
   };
 
   // Backup Handlers
@@ -739,8 +784,8 @@ export default function App() {
   const handleChangeOwnPassword = async (e: FormEvent) => {
     e.preventDefault();
     setOwnPwError(null);
-    if (ownNewPw.length < 6) {
-      setOwnPwError('A nova palavra-passe deve ter pelo menos 6 caracteres.');
+    if (ownNewPw.length < 4) {
+      setOwnPwError('A nova palavra-passe deve ter pelo menos 4 caracteres.');
       return;
     }
     setOwnPwSaving(true);
@@ -884,37 +929,19 @@ export default function App() {
           )}
         </nav>
 
-        {/* Refresh, Backup, Install & Environment Controls inside Sidebar */}
+        {/* Backup, Install & Environment Controls inside Sidebar */}
         <div className="px-3 pb-2 space-y-2">
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              disabled={manualRefreshing}
-              onClick={() => {
-                void refreshWorkspaceFromServer(token, { force: true, showSpinner: true });
-                setMobileNavOpen(false);
-              }}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0 ${
-                  manualRefreshing ? 'animate-spin' : ''
-                }`}
-              />
-              <span className="truncate">{manualRefreshing ? 'A atualizar...' : 'Atualizar'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setBackupModalOpen(true);
-                setMobileNavOpen(false);
-              }}
-              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <HardDrive className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
-              <span className="truncate">Cópia JSON</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setBackupModalOpen(true);
+              setMobileNavOpen(false);
+            }}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <HardDrive className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+            <span className="truncate">Cópia de Segurança</span>
+          </button>
           <PWAInstallButton variant="sidebar" />
           <div className="p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg grid grid-cols-2 gap-1">
             <button
@@ -1650,7 +1677,7 @@ export default function App() {
                   required
                   value={ownNewPw}
                   onChange={(e) => setOwnNewPw(e.target.value)}
-                  placeholder="Mínimo 6 caracteres"
+                  placeholder="Mínimo 4 caracteres"
                   className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                 />
               </div>

@@ -110,16 +110,17 @@ export function DataProtectionModal({
             </div>
           )}
 
-          {/* Real-Time Cloud Sync Info */}
+          {/* Server Account Sync Info */}
           <div className="flex items-start gap-2.5 px-4 py-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
             <ShieldCheck className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0 mt-0.5" />
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               <span className="font-semibold text-slate-800 dark:text-slate-200">
-                Sincronização automática em tempo real:
+                Sincronização automática por utilizador:
               </span>{' '}
-              todos os seus lançamentos ficam guardados na nuvem e sincronizam instantaneamente
-              entre telemóvel e computador com o mesmo utilizador e palavra-passe — sem precisar de
-              conta Google ou email. Cada utilizador tem os seus dados totalmente separados.
+              todos os seus lançamentos são guardados diretamente no servidor da aplicação. Basta
+              iniciar sessão com o seu utilizador e palavra-passe no telemóvel ou no computador —
+              sem precisar de conta Google ou email. Cada utilizador tem os seus dados totalmente
+              separados.
             </p>
           </div>
 
