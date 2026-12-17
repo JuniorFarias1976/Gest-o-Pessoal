@@ -1,11 +1,12 @@
-import { BarChart3, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { BarChart3, Download, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
 import managementHeroImage from '../assets/images/personal_finance_management_hero_1797421601212.jpg';
 import {
   bootstrapInitialAdmin,
   loginWithCredentials,
   type AuthSessionResponse,
 } from '../lib/apiClient';
+import { exportBackupJsonFile, findAnyLocalRecoveryBackup } from '../lib/persistentMirror';
 import { OfflineIndicator } from './OfflineIndicator';
 
 interface LoginScreenProps {
@@ -36,6 +37,22 @@ export function LoginScreen({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [heroImageError, setHeroImageError] = useState(false);
+
+  const localRecovery = useMemo(
+    () => (statusError ? findAnyLocalRecoveryBackup() : null),
+    [statusError],
+  );
+
+  const handleExportLocalRecovery = () => {
+    if (!localRecovery) return;
+    exportBackupJsonFile(localRecovery.username, {
+      settings: localRecovery.snapshot.settings,
+      obligations: localRecovery.snapshot.obligations,
+      payments: localRecovery.snapshot.payments,
+      vehicles: localRecovery.snapshot.vehicles,
+      vehicleExpenses: localRecovery.snapshot.vehicleExpenses,
+    });
+  };
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -135,6 +152,16 @@ export function LoginScreen({
                 >
                   Tentar Ligação Novamente
                 </button>
+                {localRecovery && (
+                  <button
+                    type="button"
+                    onClick={handleExportLocalRecovery}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    Descarregar Cópia Local ({localRecovery.itemCount} registos)
+                  </button>
+                )}
               </div>
             ) : needsAdminSetup ? (
               <form onSubmit={handleBootstrapAdmin} className="space-y-4">

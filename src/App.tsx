@@ -18,6 +18,7 @@ import {
   PauseCircle,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   Smartphone,
@@ -75,7 +76,9 @@ import {
 import {
   countSnapshotItems,
   exportBackupJsonFile,
+  loadUnmigratedStandaloneData,
   loadWorkspaceMirror,
+  markStandaloneMigrated,
   saveWorkspaceMirror,
 } from './lib/persistentMirror';
 import {
@@ -167,6 +170,7 @@ export default function App() {
 
   // Backup modal & silent cross-device refresh throttle
   const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const lastServerRefreshMsRef = useRef(0);
   const serverRefreshInFlightRef = useRef(false);
 
@@ -241,7 +245,7 @@ export default function App() {
     try {
       let data = await fetchWorkspace(activeToken);
 
-      // Zero-data-loss auto-migration from local mirror when the server account is empty
+      // 1. Auto-migration from local mirror if the server account has zero items yet
       if (countSnapshotItems(data) === 0) {
         const mirror = loadWorkspaceMirror(data.user.username);
         if (mirror && countSnapshotItems(mirror) > 0) {
@@ -262,6 +266,26 @@ export default function App() {
         }
       }
 
+      // 2. One-time migration of any records previously saved in standalone localStorage mode
+      const unmigratedStandalone = loadUnmigratedStandaloneData(data.user.username);
+      if (unmigratedStandalone && countSnapshotItems(unmigratedStandalone) > 0) {
+        try {
+          const restored = await restoreWorkspaceApi(activeToken, {
+            settings: unmigratedStandalone.settings,
+            obligations: unmigratedStandalone.obligations,
+            payments: unmigratedStandalone.payments,
+            vehicles: unmigratedStandalone.vehicles,
+            vehicleExpenses: unmigratedStandalone.vehicleExpenses,
+            overwriteSettings: countSnapshotItems(data) === 0,
+            mergeNewer: true,
+          });
+          data = restored.workspace;
+          markStandaloneMigrated(data.user.username);
+        } catch (err) {
+          console.warn('One-time standalone migration skipped:', err);
+        }
+      }
+
       applyWorkspaceState(data);
       lastServerRefreshMsRef.current = Date.now();
 
@@ -276,42 +300,58 @@ export default function App() {
     }
   };
 
-  // Automatically refresh workspace from the server DB when returning to the app or regaining connectivity
+  const refreshWorkspaceFromServer = async (
+    activeToken: string,
+    options?: { force?: boolean; showSpinner?: boolean },
+  ) => {
+    if (serverRefreshInFlightRef.current) return;
+    const elapsed = Date.now() - lastServerRefreshMsRef.current;
+    if (!options?.force && elapsed < 4000) return;
+
+    serverRefreshInFlightRef.current = true;
+    if (options?.showSpinner) setManualRefreshing(true);
+    try {
+      const fresh = await fetchWorkspace(activeToken);
+      applyWorkspaceState(fresh, { allowEmptyOverwrite: true });
+      lastServerRefreshMsRef.current = Date.now();
+      if (fresh.user.role === 'admin') {
+        const usersRes = await fetchAdminUsersApi(activeToken);
+        setAdminUsers(usersRes.users);
+      }
+    } catch {
+      // Silently ignore transient network blips during background refresh
+    } finally {
+      serverRefreshInFlightRef.current = false;
+      if (options?.showSpinner) setManualRefreshing(false);
+    }
+  };
+
+  // Automatically refresh workspace from the server DB on focus, tab resume, reconnect, or tab switch
   useEffect(() => {
-    if (!token || token.startsWith('loc_')) return;
+    if (!token) return;
 
-    const refreshFromServer = (force: boolean) => {
-      if (serverRefreshInFlightRef.current) return;
-      const elapsed = Date.now() - lastServerRefreshMsRef.current;
-      if (!force && elapsed < 10000) return;
-      serverRefreshInFlightRef.current = true;
-      void fetchWorkspace(token)
-        .then((fresh) => {
-          applyWorkspaceState(fresh, { allowEmptyOverwrite: true });
-          lastServerRefreshMsRef.current = Date.now();
-        })
-        .catch(() => {
-          // Silently ignore transient network issues while offline
-        })
-        .finally(() => {
-          serverRefreshInFlightRef.current = false;
-        });
-    };
-
-    const handleOnline = () => refreshFromServer(true);
+    const handleOnline = () => void refreshWorkspaceFromServer(token, { force: true });
+    const handleFocus = () => void refreshWorkspaceFromServer(token, { force: false });
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        refreshFromServer(false);
+        void refreshWorkspaceFromServer(token, { force: false });
       }
     };
 
     window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [token]);
+
+  useEffect(() => {
+    if (!token || dataLoading) return;
+    void refreshWorkspaceFromServer(token, { force: false });
+  }, [activeTab]);
 
   const handleAuthenticated = (session: AuthSessionResponse) => {
     setNeedsAdminSetup(false);
@@ -929,19 +969,37 @@ export default function App() {
           )}
         </nav>
 
-        {/* Backup, Install & Environment Controls inside Sidebar */}
+        {/* Refresh, Backup, Install & Environment Controls inside Sidebar */}
         <div className="px-3 pb-2 space-y-2">
-          <button
-            type="button"
-            onClick={() => {
-              setBackupModalOpen(true);
-              setMobileNavOpen(false);
-            }}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <HardDrive className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
-            <span className="truncate">Cópia de Segurança</span>
-          </button>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={manualRefreshing}
+              onClick={() => {
+                void refreshWorkspaceFromServer(token, { force: true, showSpinner: true });
+                setMobileNavOpen(false);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0 ${
+                  manualRefreshing ? 'animate-spin' : ''
+                }`}
+              />
+              <span className="truncate">{manualRefreshing ? 'A atualizar...' : 'Atualizar'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBackupModalOpen(true);
+                setMobileNavOpen(false);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <HardDrive className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400 shrink-0" />
+              <span className="truncate">Cópia JSON</span>
+            </button>
+          </div>
           <PWAInstallButton variant="sidebar" />
           <div className="p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg grid grid-cols-2 gap-1">
             <button

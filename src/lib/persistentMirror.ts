@@ -115,22 +115,9 @@ export function saveWorkspaceMirror(
   writeRegistry(reg);
 }
 
-/**
- * Reads any saved workspace mirror for a username. If none exists in the mirror yet,
- * performs a read-only check of `gp_standalone_store_v1` so data entered in standalone mode
- * can also be recovered without touching the standalone store.
- */
-export function loadWorkspaceMirror(username: string): UserWorkspaceSnapshot | null {
-  const key = username.trim().toLowerCase();
-  if (!key) return null;
+const STANDALONE_MIGRATED_KEY = 'gp_standalone_migrated_v1';
 
-  const reg = readRegistry();
-  const existing = reg.byUsername[key];
-  if (existing && !existing.intentionallyEmpty && countSnapshotItems(existing) > 0) {
-    return existing;
-  }
-
-  // Read-only fallback to standalone store for seamless cross-mode recovery
+function readStandaloneSnapshotForUsername(key: string): UserWorkspaceSnapshot | null {
   try {
     const legacyRaw = window.localStorage.getItem(LEGACY_STANDALONE_KEY);
     if (!legacyRaw) return null;
@@ -173,6 +160,98 @@ export function loadWorkspaceMirror(username: string): UserWorkspaceSnapshot | n
   } catch {
     return null;
   }
+}
+
+/**
+ * Reads any saved workspace mirror for a username. If none exists in the mirror yet,
+ * performs a read-only check of `gp_standalone_store_v1` so data entered in standalone mode
+ * can also be recovered without touching the standalone store.
+ */
+export function loadWorkspaceMirror(username: string): UserWorkspaceSnapshot | null {
+  const key = username.trim().toLowerCase();
+  if (!key) return null;
+
+  const reg = readRegistry();
+  const existing = reg.byUsername[key];
+  if (existing && !existing.intentionallyEmpty && countSnapshotItems(existing) > 0) {
+    return existing;
+  }
+
+  return readStandaloneSnapshotForUsername(key);
+}
+
+export function loadUnmigratedStandaloneData(username: string): UserWorkspaceSnapshot | null {
+  const key = username.trim().toLowerCase();
+  if (!key) return null;
+  try {
+    const raw = window.localStorage.getItem(STANDALONE_MIGRATED_KEY);
+    const migratedMap = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    if (migratedMap[key]) return null;
+  } catch {
+    // Ignore storage read errors
+  }
+  return readStandaloneSnapshotForUsername(key);
+}
+
+export function markStandaloneMigrated(username: string): void {
+  const key = username.trim().toLowerCase();
+  if (!key) return;
+  try {
+    const raw = window.localStorage.getItem(STANDALONE_MIGRATED_KEY);
+    const migratedMap = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    migratedMap[key] = true;
+    window.localStorage.setItem(STANDALONE_MIGRATED_KEY, JSON.stringify(migratedMap));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Scans local browser storage (both mirror and legacy standalone store) for any non-empty
+ * user snapshot so users can rescue records stranded on a static-only origin.
+ */
+export function findAnyLocalRecoveryBackup(): {
+  username: string;
+  itemCount: number;
+  snapshot: UserWorkspaceSnapshot;
+} | null {
+  let best: UserWorkspaceSnapshot | null = null;
+  let bestCount = 0;
+
+  const reg = readRegistry();
+  for (const snap of Object.values(reg.byUsername)) {
+    const cnt = countSnapshotItems(snap);
+    if (cnt > bestCount) {
+      best = snap;
+      bestCount = cnt;
+    }
+  }
+
+  try {
+    const legacyRaw = window.localStorage.getItem(LEGACY_STANDALONE_KEY);
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as {
+        accounts?: Array<{ id: string; usernameLower?: string; username?: string }>;
+      };
+      for (const acc of legacy.accounts ?? []) {
+        const key = (acc.usernameLower ?? acc.username ?? '').trim().toLowerCase();
+        if (!key) continue;
+        const snap = readStandaloneSnapshotForUsername(key);
+        if (snap) {
+          const cnt = countSnapshotItems(snap);
+          if (cnt > bestCount) {
+            best = snap;
+            bestCount = cnt;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore parse errors
+  }
+
+  if (!best || bestCount === 0) return null;
+  return { username: best.username, itemCount: bestCount, snapshot: best };
 }
 
 export function exportBackupJsonFile(

@@ -15,8 +15,6 @@ import type {
   VehicleExpenseCategory,
 } from '../types/finance';
 
-import { localFallbackStore } from './localFallbackStore';
-
 export interface AuthStatusResponse {
   needsAdminSetup: boolean;
   appName: string;
@@ -101,14 +99,11 @@ export interface ObligationDraftInput {
   notes: string;
 }
 
-type BackendMode = 'unknown' | 'server' | 'local';
-let backendMode: BackendMode = 'unknown';
+const STATIC_HOST_ERROR_MSG =
+  'Este endereço não tem o servidor da base de dados ativo. Para gravar e sincronizar entre telemóvel e computador, abra o aplicativo pelo endereço oficial do servidor publicado.';
 
-class StaticBackendUnavailableError extends Error {
-  constructor() {
-    super('STATIC_BACKEND_UNAVAILABLE');
-  }
-}
+const SERVER_UNREACHABLE_ERROR_MSG =
+  'Não foi possível comunicar com o servidor da base de dados. Verifique a ligação à internet e tente novamente.';
 
 function isJsonResponse(res: Response): boolean {
   const ct = res.headers.get('content-type') || '';
@@ -124,6 +119,10 @@ async function apiRequest<T>(
   options: RequestInit = {},
   token?: string | null,
 ): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const isSafeRetryMethod = method === 'GET' || method === 'HEAD';
+  const maxAttempts = isSafeRetryMethod ? 3 : 2;
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string> | undefined) ?? {}),
@@ -132,67 +131,98 @@ async function apiRequest<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  let res: Response;
-  try {
-    res = await fetch(url, { cache: 'no-store', ...options, headers });
-  } catch {
-    throw new StaticBackendUnavailableError();
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        cache: 'no-store',
+        credentials: 'same-origin',
+        ...options,
+        headers,
+      });
+    } catch {
+      if (attempt < maxAttempts - 1) {
+        await sleep(700 * (attempt + 1));
+        continue;
+      }
+      throw new Error(SERVER_UNREACHABLE_ERROR_MSG);
+    }
+
+    const isTransientGateway = res.status === 502 || res.status === 503 || res.status === 504;
+    if ((isTransientGateway || (isSafeRetryMethod && res.status === 500)) && attempt < maxAttempts - 1) {
+      await sleep(800 * (attempt + 1));
+      continue;
+    }
+
+    const jsonContent = isJsonResponse(res);
+    const data = jsonContent
+      ? ((await res.json().catch(() => null)) as ({ error?: string } & T) | null)
+      : null;
+
+    if (!jsonContent || data === null) {
+      if (res.status === 404 || res.status === 405) {
+        throw new Error(STATIC_HOST_ERROR_MSG);
+      }
+      throw new Error(SERVER_UNREACHABLE_ERROR_MSG);
+    }
+
+    if (!res.ok) {
+      throw new Error(data.error || `Erro ao comunicar com o servidor (${res.status}).`);
+    }
+
+    return data;
   }
 
-  const jsonContent = isJsonResponse(res);
-  const data = jsonContent
-    ? ((await res.json().catch(() => null)) as ({ error?: string } & T) | null)
-    : null;
-
-  // Non-JSON 404 or HTML fallback means static hosting (no Express server at this origin)
-  if (res.status === 404 && !data?.error) {
-    throw new StaticBackendUnavailableError();
-  }
-  if (!jsonContent || data === null) {
-    throw new StaticBackendUnavailableError();
-  }
-
-  if (!res.ok) {
-    throw new Error(data.error || `Erro na comunicação (${res.status}).`);
-  }
-  return data;
+  throw new Error(SERVER_UNREACHABLE_ERROR_MSG);
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
-  backendMode = 'unknown';
+  const retryDelaysMs = [600, 1200, 2000, 3000];
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
     try {
-      const res = await fetch('/api/auth/status', { cache: 'no-store' });
-      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 2) {
-        await sleep(500 * (attempt + 1));
+      const res = await fetch('/api/auth/status', {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+
+      const isTransient =
+        res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
+      if (isTransient && attempt < retryDelaysMs.length) {
+        await sleep(retryDelaysMs[attempt]);
         continue;
       }
+
       if (!isJsonResponse(res)) {
-        backendMode = 'local';
-        return localFallbackStore.getAuthStatus();
+        throw new Error(STATIC_HOST_ERROR_MSG);
       }
+
       const data = (await res.json().catch(() => null)) as
         | (AuthStatusResponse & { error?: string })
         | null;
+
       if (!res.ok || !data || typeof data.needsAdminSetup !== 'boolean') {
-        backendMode = 'local';
-        return localFallbackStore.getAuthStatus();
+        throw new Error(data?.error || SERVER_UNREACHABLE_ERROR_MSG);
       }
-      backendMode = 'server';
+
       return data;
-    } catch {
-      if (attempt < 2) {
-        await sleep(300 * (attempt + 1));
+    } catch (error) {
+      if (error instanceof Error && error.message === STATIC_HOST_ERROR_MSG) {
+        throw error;
+      }
+      if (attempt < retryDelaysMs.length) {
+        await sleep(retryDelaysMs[attempt]);
         continue;
       }
-      backendMode = 'local';
-      return localFallbackStore.getAuthStatus();
+      throw new Error(
+        error instanceof Error && error.message
+          ? error.message
+          : SERVER_UNREACHABLE_ERROR_MSG,
+      );
     }
   }
 
-  backendMode = 'local';
-  return localFallbackStore.getAuthStatus();
+  throw new Error(SERVER_UNREACHABLE_ERROR_MSG);
 }
 
 export async function bootstrapInitialAdmin(payload: {
@@ -200,52 +230,23 @@ export async function bootstrapInitialAdmin(payload: {
   password: string;
   displayName?: string;
 }): Promise<AuthSessionResponse> {
-  if (backendMode === 'local') {
-    return localFallbackStore.bootstrapAdmin(payload);
-  }
-  try {
-    const res = await apiRequest<AuthSessionResponse>('/api/auth/bootstrap-admin', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    backendMode = 'server';
-    return res;
-  } catch (err) {
-    if (err instanceof StaticBackendUnavailableError) {
-      backendMode = 'local';
-      return localFallbackStore.bootstrapAdmin(payload);
-    }
-    throw err;
-  }
+  return apiRequest<AuthSessionResponse>('/api/auth/bootstrap-admin', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function loginWithCredentials(payload: {
   username: string;
   password: string;
 }): Promise<AuthSessionResponse> {
-  if (backendMode === 'local') {
-    return localFallbackStore.login(payload);
-  }
-  try {
-    const res = await apiRequest<AuthSessionResponse>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    backendMode = 'server';
-    return res;
-  } catch (err) {
-    if (err instanceof StaticBackendUnavailableError) {
-      backendMode = 'local';
-      return localFallbackStore.login(payload);
-    }
-    throw err;
-  }
+  return apiRequest<AuthSessionResponse>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function fetchWorkspace(token: string): Promise<WorkspaceResponse> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.getWorkspace(token);
-  }
   return apiRequest<WorkspaceResponse>('/api/workspace', { method: 'GET' }, token);
 }
 
@@ -253,9 +254,6 @@ export async function restoreWorkspaceApi(
   token: string,
   payload: WorkspaceRestorePayload,
 ): Promise<WorkspaceRestoreResponse> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.restoreWorkspace(token, payload);
-  }
   return apiRequest<WorkspaceRestoreResponse>(
     '/api/workspace/restore',
     { method: 'POST', body: JSON.stringify(payload) },
@@ -267,9 +265,6 @@ export async function changeOwnPassword(
   token: string,
   payload: { currentPassword: string; newPassword: string },
 ): Promise<{ token: string; user: AuthUser }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.changePassword(token, payload);
-  }
   return apiRequest<{ token: string; user: AuthUser }>(
     '/api/auth/password',
     { method: 'PUT', body: JSON.stringify(payload) },
@@ -286,9 +281,6 @@ export async function saveUserPlanSettings(
     currency: CurrencyCode;
   },
 ): Promise<{ settings: UserPlanSettings }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.saveSettings(token, updates);
-  }
   return apiRequest<{ settings: UserPlanSettings }>(
     '/api/settings',
     { method: 'PUT', body: JSON.stringify(updates) },
@@ -300,9 +292,6 @@ export async function createObligationApi(
   token: string,
   draft: ObligationDraftInput,
 ): Promise<{ obligation: Obligation }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.createObligation(token, draft);
-  }
   return apiRequest<{ obligation: Obligation }>(
     '/api/obligations',
     { method: 'POST', body: JSON.stringify(draft) },
@@ -315,9 +304,6 @@ export async function updateObligationApi(
   id: string,
   draft: ObligationDraftInput,
 ): Promise<{ obligation: Obligation }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.updateObligation(token, id, draft);
-  }
   return apiRequest<{ obligation: Obligation }>(
     `/api/obligations/${encodeURIComponent(id)}`,
     { method: 'PUT', body: JSON.stringify(draft) },
@@ -326,9 +312,6 @@ export async function updateObligationApi(
 }
 
 export async function deleteObligationApi(token: string, id: string): Promise<{ ok: boolean }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.deleteObligation(token, id);
-  }
   return apiRequest<{ ok: boolean }>(
     `/api/obligations/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -347,9 +330,6 @@ export async function payObligationApi(
     installmentsCount?: number;
   },
 ): Promise<{ obligation: Obligation; payment: PaymentRecord }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.payObligation(token, id, options);
-  }
   return apiRequest<{ obligation: Obligation; payment: PaymentRecord }>(
     `/api/obligations/${encodeURIComponent(id)}/pay`,
     { method: 'POST', body: JSON.stringify(options) },
@@ -358,9 +338,6 @@ export async function payObligationApi(
 }
 
 export async function seedSamplesApi(token: string): Promise<{ obligations: Obligation[] }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.seedSamples(token);
-  }
   return apiRequest<{ obligations: Obligation[] }>(
     '/api/obligations/seed-samples',
     { method: 'POST' },
@@ -369,9 +346,6 @@ export async function seedSamplesApi(token: string): Promise<{ obligations: Obli
 }
 
 export async function deletePaymentApi(token: string, id: string): Promise<{ ok: boolean }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.deletePayment(token, id);
-  }
   return apiRequest<{ ok: boolean }>(
     `/api/payments/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -384,9 +358,6 @@ export async function createVehicleApi(
   token: string,
   draft: VehicleDraftInput,
 ): Promise<{ vehicle: Vehicle }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.createVehicle(token, draft);
-  }
   return apiRequest<{ vehicle: Vehicle }>(
     '/api/vehicles',
     { method: 'POST', body: JSON.stringify(draft) },
@@ -399,9 +370,6 @@ export async function updateVehicleApi(
   id: string,
   draft: VehicleDraftInput,
 ): Promise<{ vehicle: Vehicle }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.updateVehicle(token, id, draft);
-  }
   return apiRequest<{ vehicle: Vehicle }>(
     `/api/vehicles/${encodeURIComponent(id)}`,
     { method: 'PUT', body: JSON.stringify(draft) },
@@ -410,9 +378,6 @@ export async function updateVehicleApi(
 }
 
 export async function deleteVehicleApi(token: string, id: string): Promise<{ ok: boolean }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.deleteVehicle(token, id);
-  }
   return apiRequest<{ ok: boolean }>(
     `/api/vehicles/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -424,9 +389,6 @@ export async function createVehicleExpenseApi(
   token: string,
   draft: VehicleExpenseDraftInput,
 ): Promise<{ expense: VehicleExpense }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.createVehicleExpense(token, draft);
-  }
   return apiRequest<{ expense: VehicleExpense }>(
     '/api/vehicle-expenses',
     { method: 'POST', body: JSON.stringify(draft) },
@@ -439,9 +401,6 @@ export async function updateVehicleExpenseApi(
   id: string,
   draft: VehicleExpenseDraftInput,
 ): Promise<{ expense: VehicleExpense }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.updateVehicleExpense(token, id, draft);
-  }
   return apiRequest<{ expense: VehicleExpense }>(
     `/api/vehicle-expenses/${encodeURIComponent(id)}`,
     { method: 'PUT', body: JSON.stringify(draft) },
@@ -454,9 +413,6 @@ export async function toggleVehicleExpensePaidApi(
   id: string,
   isPaid?: boolean,
 ): Promise<{ expense: VehicleExpense }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.toggleVehicleExpensePaid(token, id, isPaid);
-  }
   return apiRequest<{ expense: VehicleExpense }>(
     `/api/vehicle-expenses/${encodeURIComponent(id)}/toggle-paid`,
     { method: 'PATCH', body: JSON.stringify(typeof isPaid === 'boolean' ? { isPaid } : {}) },
@@ -469,9 +425,6 @@ export async function payVehicleExpenseInstallmentApi(
   id: string,
   options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
 ): Promise<{ expense: VehicleExpense }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.payVehicleExpenseInstallment(token, id, options);
-  }
   return apiRequest<{ expense: VehicleExpense }>(
     `/api/vehicle-expenses/${encodeURIComponent(id)}/pay-installment`,
     { method: 'POST', body: JSON.stringify(options) },
@@ -480,9 +433,6 @@ export async function payVehicleExpenseInstallmentApi(
 }
 
 export async function deleteVehicleExpenseApi(token: string, id: string): Promise<{ ok: boolean }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.deleteVehicleExpense(token, id);
-  }
   return apiRequest<{ ok: boolean }>(
     `/api/vehicle-expenses/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -492,9 +442,6 @@ export async function deleteVehicleExpenseApi(token: string, id: string): Promis
 
 // --- ADMIN API ---
 export async function fetchAdminUsersApi(token: string): Promise<{ users: AuthUser[] }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.getAdminUsers(token);
-  }
   return apiRequest<{ users: AuthUser[] }>('/api/admin/users', { method: 'GET' }, token);
 }
 
@@ -508,9 +455,6 @@ export async function createAdminUserApi(
     isActive: boolean;
   },
 ): Promise<{ user: AuthUser }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.createAdminUser(token, payload);
-  }
   return apiRequest<{ user: AuthUser }>(
     '/api/admin/users',
     { method: 'POST', body: JSON.stringify(payload) },
@@ -529,9 +473,6 @@ export async function updateAdminUserApi(
     isActive?: boolean;
   },
 ): Promise<{ user: AuthUser }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.updateAdminUser(token, id, payload);
-  }
   return apiRequest<{ user: AuthUser }>(
     `/api/admin/users/${encodeURIComponent(id)}`,
     { method: 'PATCH', body: JSON.stringify(payload) },
@@ -540,9 +481,6 @@ export async function updateAdminUserApi(
 }
 
 export async function deleteAdminUserApi(token: string, id: string): Promise<{ ok: boolean }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.deleteAdminUser(token, id);
-  }
   return apiRequest<{ ok: boolean }>(
     `/api/admin/users/${encodeURIComponent(id)}`,
     { method: 'DELETE' },
@@ -559,9 +497,6 @@ export async function updateAdminCredentialsApi(
     displayName?: string;
   },
 ): Promise<{ token: string; user: AuthUser }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.updateAdminCredentials(token, payload);
-  }
   return apiRequest<{ token: string; user: AuthUser }>(
     '/api/admin/credentials',
     { method: 'PUT', body: JSON.stringify(payload) },
@@ -573,9 +508,6 @@ export async function updateAppConfigApi(
   token: string,
   config: AppConfig,
 ): Promise<{ appConfig: AppConfig }> {
-  if (backendMode === 'local' || token.startsWith('loc_')) {
-    return localFallbackStore.updateAppConfig(token, config);
-  }
   return apiRequest<{ appConfig: AppConfig }>(
     '/api/admin/config',
     { method: 'PUT', body: JSON.stringify(config) },
