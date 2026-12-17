@@ -28,9 +28,11 @@ import {
 } from 'firebase/firestore';
 import {
   BLUEPRINT_LIMITS,
+  CONTRACT_PERIOD_META,
   DEFAULT_APP_CONFIG,
   type AppConfig,
   type AuthUser,
+  type ContractPeriod,
   type CurrencyCode,
   type EnvironmentTheme,
   type Obligation,
@@ -135,6 +137,9 @@ export interface ObligationDraftInput {
   interestRateMonthly: number;
   startDate?: string;
   nextDueDate: string;
+  contractPeriod?: ContractPeriod;
+  contractEndDate?: string;
+  autoRenew?: boolean;
   alertDaysBefore: number;
   status: ObligationStatus;
   notes: string;
@@ -152,6 +157,7 @@ export function isAuthMutationInProgress(): boolean {
 
 const VALID_CATEGORIES: ObligationCategory[] = ['cards', 'gym', 'telecom', 'financing', 'other'];
 const VALID_KINDS: ObligationKind[] = ['installment', 'card_debt', 'recurring'];
+const VALID_CONTRACT_PERIODS: ContractPeriod[] = ['monthly', 'quarterly', 'semiannual', 'annual'];
 const VALID_STATUSES: ObligationStatus[] = ['active', 'paid_off', 'paused'];
 const VALID_STRATEGIES: PayoffStrategy[] = ['avalanche', 'snowball', 'due_date'];
 const VALID_CURRENCIES: CurrencyCode[] = ['EUR', 'BRL', 'USD'];
@@ -372,6 +378,11 @@ function docToObligation(id: string, data: DocumentData): Obligation {
     interestRateMonthly: Number(data.interestRateMonthly ?? 0),
     startDate: normalizeOptionalDateString(data.startDate),
     nextDueDate: normalizeDateString(data.nextDueDate, todayISO()),
+    contractPeriod: VALID_CONTRACT_PERIODS.includes(data.contractPeriod)
+      ? data.contractPeriod
+      : 'monthly',
+    contractEndDate: normalizeOptionalDateString(data.contractEndDate),
+    autoRenew: typeof data.autoRenew === 'boolean' ? data.autoRenew : true,
     alertDaysBefore: Number(data.alertDaysBefore ?? 5),
     status: VALID_STATUSES.includes(data.status) ? data.status : 'active',
     notes: String(data.notes ?? ''),
@@ -471,6 +482,13 @@ function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraft
   );
   const startDate = normalizeOptionalDateString(draft.startDate);
   const nextDueDate = normalizeDateString(draft.nextDueDate, todayISO());
+  const contractPeriod: ContractPeriod =
+    kind === 'recurring' && VALID_CONTRACT_PERIODS.includes(draft.contractPeriod as ContractPeriod)
+      ? (draft.contractPeriod as ContractPeriod)
+      : 'monthly';
+  const contractEndDate =
+    kind === 'recurring' ? normalizeOptionalDateString(draft.contractEndDate) : '';
+  const autoRenew = kind === 'recurring' ? draft.autoRenew !== false : false;
   const alertDaysBefore = Math.round(
     clampNumber(draft.alertDaysBefore, 0, BLUEPRINT_LIMITS.MAX_ALERT_DAYS),
   );
@@ -499,6 +517,9 @@ function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraft
     interestRateMonthly,
     startDate,
     nextDueDate,
+    contractPeriod,
+    contractEndDate,
+    autoRenew,
     alertDaysBefore,
     status,
     notes,
@@ -1292,6 +1313,9 @@ export async function updateObligationApi(
       interestRateMonthly: clean.interestRateMonthly,
       startDate: clean.startDate,
       nextDueDate: clean.nextDueDate,
+      contractPeriod: clean.contractPeriod,
+      contractEndDate: clean.contractEndDate,
+      autoRenew: clean.autoRenew,
       alertDaysBefore: clean.alertDaysBefore,
       status: clean.status,
       notes: clean.notes,
@@ -1301,6 +1325,81 @@ export async function updateObligationApi(
       obligation: {
         id,
         ...clean,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface RenewContractInput {
+  contractPeriod: ContractPeriod;
+  startDate: string;
+  contractEndDate: string;
+  nextDueDate: string;
+  installmentAmount: number;
+  autoRenew: boolean;
+  notes?: string;
+}
+
+export async function renewObligationContractApi(
+  _token: string,
+  id: string,
+  input: RenewContractInput,
+): Promise<{ obligation: Obligation }> {
+  const uid = requireActiveUid();
+  const obRef = doc(db, 'accounts', uid, 'obligations', id);
+  const path = `accounts/${uid}/obligations/${id}`;
+  try {
+    const snap = await getDoc(obRef);
+    if (!snap.exists()) {
+      throw new Error('Compromisso não encontrado.');
+    }
+    const existing = docToObligation(id, snap.data());
+    if (existing.status === 'paid_off') {
+      throw new Error('Este compromisso já se encontra quitado.');
+    }
+
+    const contractPeriod = VALID_CONTRACT_PERIODS.includes(input.contractPeriod)
+      ? input.contractPeriod
+      : existing.contractPeriod;
+    const startDate = normalizeDateString(input.startDate, todayISO());
+    const fallbackEnd = addMonthsISO(startDate, CONTRACT_PERIOD_META[contractPeriod].months);
+    const contractEndDate = normalizeDateString(input.contractEndDate, fallbackEnd);
+    const nextDueDate = normalizeDateString(input.nextDueDate, existing.nextDueDate);
+    const installmentAmount = roundMoney(
+      clampNumber(input.installmentAmount, 0.01, BLUEPRINT_LIMITS.MAX_BUDGET),
+    );
+    const autoRenew = Boolean(input.autoRenew);
+    const notes =
+      typeof input.notes === 'string'
+        ? clampString(input.notes, BLUEPRINT_LIMITS.NOTES_MAX)
+        : existing.notes;
+
+    await updateDoc(obRef, {
+      contractPeriod,
+      startDate,
+      contractEndDate,
+      nextDueDate,
+      installmentAmount,
+      autoRenew,
+      status: 'active',
+      notes,
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      obligation: {
+        ...existing,
+        contractPeriod,
+        startDate,
+        contractEndDate,
+        nextDueDate,
+        installmentAmount,
+        autoRenew,
+        status: 'active',
+        notes,
         updatedAt: new Date().toISOString(),
       },
     };
@@ -1385,6 +1484,25 @@ export async function payObligationApi(
         ? addMonthsISO(existing.nextDueDate, stepCount)
         : existing.nextDueDate;
 
+    let nextStartDate = existing.startDate;
+    let nextContractEndDate = existing.contractEndDate;
+    if (
+      existing.kind === 'recurring' &&
+      existing.autoRenew &&
+      existing.contractEndDate &&
+      nextDueDate >= existing.contractEndDate
+    ) {
+      const periodMonths = CONTRACT_PERIOD_META[existing.contractPeriod]?.months ?? 1;
+      let cursorStart = existing.contractEndDate;
+      let cursorEnd = addMonthsISO(cursorStart, periodMonths);
+      while (nextDueDate >= cursorEnd) {
+        cursorStart = cursorEnd;
+        cursorEnd = addMonthsISO(cursorStart, periodMonths);
+      }
+      nextStartDate = cursorStart;
+      nextContractEndDate = cursorEnd;
+    }
+
     const paymentId = createDocId('pay');
     const installmentNumber =
       existing.kind === 'installment' || existing.kind === 'recurring' ? nextPaidInstallments : 0;
@@ -1406,6 +1524,8 @@ export async function payObligationApi(
       paidInstallments: nextPaidInstallments,
       nextDueDate,
       status: nextStatus,
+      startDate: nextStartDate,
+      contractEndDate: nextContractEndDate,
       updatedAt: serverTimestamp(),
     });
     batch.set(doc(db, 'accounts', uid, 'payments', paymentId), {
@@ -1421,6 +1541,8 @@ export async function payObligationApi(
         remainingAmount: nextRemaining,
         paidInstallments: nextPaidInstallments,
         nextDueDate,
+        startDate: nextStartDate,
+        contractEndDate: nextContractEndDate,
         status: nextStatus,
         updatedAt: now,
       },
@@ -1487,11 +1609,14 @@ export async function seedSamplesApi(_token: string): Promise<{ obligations: Obl
       totalInstallments: 0,
       paidInstallments: 6,
       interestRateMonthly: 0,
-      startDate: '',
+      startDate: addMonthsISO(baseDate, -2),
       nextDueDate: addMonthsISO(baseDate, 0),
+      contractPeriod: 'annual',
+      contractEndDate: addMonthsISO(baseDate, 10),
+      autoRenew: true,
       alertDaysBefore: 3,
       status: 'active',
-      notes: 'Mensalidade fixa mensal',
+      notes: 'Mensalidade fixa com contrato anual',
     },
   ];
 

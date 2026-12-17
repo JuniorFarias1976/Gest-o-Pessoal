@@ -1,16 +1,18 @@
-import { X } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   BLUEPRINT_LIMITS,
   CATEGORY_META,
+  CONTRACT_PERIOD_META,
   KIND_META,
+  type ContractPeriod,
   type CurrencyCode,
   type Obligation,
   type ObligationCategory,
   type ObligationKind,
   type ObligationStatus,
 } from '../types/finance';
-import { getTodayISO } from '../lib/financeUtils';
+import { addMonthsISO, getTodayISO } from '../lib/financeUtils';
 import type { ObligationDraftInput } from '../lib/apiClient';
 import { DateInput } from './DateInput';
 
@@ -22,6 +24,7 @@ interface ObligationModalProps {
   enabledCategories: ObligationCategory[];
   onClose: () => void;
   onSave: (draft: ObligationDraftInput) => Promise<void>;
+  onRequestRenew?: (ob: Obligation) => void;
 }
 
 const inputClass =
@@ -36,6 +39,7 @@ export function ObligationModal({
   enabledCategories,
   onClose,
   onSave,
+  onRequestRenew,
 }: ObligationModalProps) {
   const [title, setTitle] = useState('');
   const [provider, setProvider] = useState('');
@@ -52,6 +56,10 @@ export function ObligationModal({
   const [interestRateMonthly, setInterestRateMonthly] = useState('0');
   const [startDate, setStartDate] = useState(getTodayISO());
   const [nextDueDate, setNextDueDate] = useState(getTodayISO());
+  const [contractPeriod, setContractPeriod] = useState<ContractPeriod>('monthly');
+  const [contractEndDate, setContractEndDate] = useState(addMonthsISO(getTodayISO(), 1));
+  const [contractEndManuallyEdited, setContractEndManuallyEdited] = useState(false);
+  const [autoRenew, setAutoRenew] = useState(true);
   const [alertDaysBefore, setAlertDaysBefore] = useState(String(defaultAlertDays));
   const [status, setStatus] = useState<ObligationStatus>('active');
   const [notes, setNotes] = useState('');
@@ -74,10 +82,20 @@ export function ObligationModal({
       setInterestRateMonthly(String(editing.interestRateMonthly));
       setStartDate(editing.startDate ?? '');
       setNextDueDate(editing.nextDueDate);
+      const loadedPeriod = editing.contractPeriod ?? 'monthly';
+      setContractPeriod(loadedPeriod);
+      const fallbackEnd =
+        editing.kind === 'recurring' && editing.startDate && BLUEPRINT_LIMITS.DATE_PATTERN.test(editing.startDate)
+          ? addMonthsISO(editing.startDate, CONTRACT_PERIOD_META[loadedPeriod].months)
+          : '';
+      setContractEndDate(editing.contractEndDate || fallbackEnd);
+      setContractEndManuallyEdited(Boolean(editing.contractEndDate));
+      setAutoRenew(editing.autoRenew ?? true);
       setAlertDaysBefore(String(editing.alertDaysBefore));
       setStatus(editing.status);
       setNotes(editing.notes);
     } else {
+      const today = getTodayISO();
       setTitle('');
       setProvider('');
       setCategory(enabledCategories[0] ?? 'cards');
@@ -89,8 +107,12 @@ export function ObligationModal({
       setTotalInstallments('12');
       setPaidInstallments('0');
       setInterestRateMonthly('0');
-      setStartDate(getTodayISO());
-      setNextDueDate(getTodayISO());
+      setStartDate(today);
+      setNextDueDate(today);
+      setContractPeriod('monthly');
+      setContractEndDate(addMonthsISO(today, 1));
+      setContractEndManuallyEdited(false);
+      setAutoRenew(true);
       setAlertDaysBefore(String(defaultAlertDays));
       setStatus('active');
       setNotes('');
@@ -110,6 +132,10 @@ export function ObligationModal({
         setInterestRateMonthly('0');
         setTotalAmount(installmentAmount);
         setRemainingAmount(installmentAmount);
+        if (BLUEPRINT_LIMITS.DATE_PATTERN.test(startDate)) {
+          setContractEndDate(addMonthsISO(startDate, CONTRACT_PERIOD_META[contractPeriod].months));
+          setContractEndManuallyEdited(false);
+        }
       } else if (newKind === 'card_debt') {
         setDownPayment('0');
         setTotalInstallments('0');
@@ -117,6 +143,20 @@ export function ObligationModal({
       } else {
         setTotalInstallments('12');
       }
+    }
+  };
+
+  const handleStartDateChange = (val: string) => {
+    setStartDate(val);
+    if (kind === 'recurring' && !contractEndManuallyEdited && BLUEPRINT_LIMITS.DATE_PATTERN.test(val)) {
+      setContractEndDate(addMonthsISO(val, CONTRACT_PERIOD_META[contractPeriod].months));
+    }
+  };
+
+  const handleContractPeriodChange = (nextPeriod: ContractPeriod) => {
+    setContractPeriod(nextPeriod);
+    if (!contractEndManuallyEdited && BLUEPRINT_LIMITS.DATE_PATTERN.test(startDate)) {
+      setContractEndDate(addMonthsISO(startDate, CONTRACT_PERIOD_META[nextPeriod].months));
     }
   };
 
@@ -167,6 +207,11 @@ export function ObligationModal({
       return;
     }
 
+    if (kind === 'recurring' && contractEndDate.trim() !== '' && !BLUEPRINT_LIMITS.DATE_PATTERN.test(contractEndDate)) {
+      setErrorMsg('Introduza uma data de término de contrato válida (DD/MM/AAAA).');
+      return;
+    }
+
     if (!BLUEPRINT_LIMITS.DATE_PATTERN.test(nextDueDate)) {
       setErrorMsg('Introduza uma data de vencimento válida (DD/MM/AAAA).');
       return;
@@ -205,6 +250,9 @@ export function ObligationModal({
         interestRateMonthly: interest,
         startDate: startDate.trim(),
         nextDueDate,
+        contractPeriod: kind === 'recurring' ? contractPeriod : 'monthly',
+        contractEndDate: kind === 'recurring' ? contractEndDate.trim() : '',
+        autoRenew: kind === 'recurring' ? autoRenew : false,
         alertDaysBefore: alertDays,
         status,
         notes: notes.trim(),
@@ -511,6 +559,81 @@ export function ObligationModal({
             </div>
           )}
 
+          {kind === 'recurring' && (
+            <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                    Tempo de Contrato e Renovação
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Defina a duração do vínculo e como pretende renovar ao terminar
+                  </p>
+                </div>
+                {editing && editing.kind === 'recurring' && editing.status !== 'paid_off' && onRequestRenew && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onRequestRenew(editing);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800/70 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Renovar / Alterar Contrato
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Tempo de Contrato *
+                  </label>
+                  <select
+                    value={contractPeriod}
+                    onChange={(e) => handleContractPeriodChange(e.target.value as ContractPeriod)}
+                    className={inputClass}
+                  >
+                    {(Object.keys(CONTRACT_PERIOD_META) as ContractPeriod[]).map((pKey) => (
+                      <option key={pKey} value={pKey}>
+                        {CONTRACT_PERIOD_META[pKey].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Término do Contrato
+                  </label>
+                  <DateInput
+                    value={contractEndDate}
+                    onChange={(val) => {
+                      setContractEndManuallyEdited(val.trim() !== '');
+                      setContractEndDate(val);
+                    }}
+                    className={inputMonoClass}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Ao Terminar o Contrato
+                  </label>
+                  <select
+                    value={autoRenew ? 'auto' : 'manual'}
+                    onChange={(e) => setAutoRenew(e.target.value === 'auto')}
+                    className={inputClass}
+                  >
+                    <option value="auto">Renovar com o mesmo período</option>
+                    <option value="manual">Confirmar ou alterar período</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -518,7 +641,7 @@ export function ObligationModal({
               </label>
               <DateInput
                 value={startDate}
-                onChange={setStartDate}
+                onChange={handleStartDateChange}
                 className={inputMonoClass}
               />
             </div>

@@ -5,6 +5,7 @@ export type PayoffStrategy = 'avalanche' | 'snowball' | 'due_date';
 export type CurrencyCode = 'EUR' | 'BRL' | 'USD';
 export type UserRole = 'user' | 'admin';
 export type EnvironmentTheme = 'classic' | 'executive';
+export type ContractPeriod = 'monthly' | 'quarterly' | 'semiannual' | 'annual';
 
 export const BLUEPRINT_LIMITS = {
   TITLE_MAX: 100,
@@ -86,6 +87,9 @@ export interface Obligation {
   interestRateMonthly: number;
   startDate: string; // YYYY-MM-DD or ''
   nextDueDate: string; // YYYY-MM-DD
+  contractPeriod: ContractPeriod;
+  contractEndDate: string; // YYYY-MM-DD or ''
+  autoRenew: boolean;
   alertDaysBefore: number;
   status: ObligationStatus;
   notes: string;
@@ -148,8 +152,18 @@ export const KIND_META: Record<ObligationKind, { label: string; helper: string }
   },
   recurring: {
     label: 'Mensalidade Fixa',
-    helper: 'Serviço mensal recorrente (ex.: ginásio, telecomunicações)',
+    helper: 'Serviço recorrente com duração de contrato e renovação',
   },
+};
+
+export const CONTRACT_PERIOD_META: Record<
+  ContractPeriod,
+  { label: string; shortLabel: string; months: number }
+> = {
+  monthly: { label: 'Mensal (1 mês)', shortLabel: 'Mensal', months: 1 },
+  quarterly: { label: 'Trimestral (3 meses)', shortLabel: 'Trimestral', months: 3 },
+  semiannual: { label: 'Semestral (6 meses)', shortLabel: 'Semestral', months: 6 },
+  annual: { label: 'Anual (12 meses)', shortLabel: 'Anual', months: 12 },
 };
 
 export const STRATEGY_META: Record<

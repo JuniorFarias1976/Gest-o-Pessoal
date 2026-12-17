@@ -18,6 +18,7 @@ import {
   PauseCircle,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   Smartphone,
@@ -39,6 +40,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PaymentModal } from './components/PaymentModal';
 import { PaymentPlanView } from './components/PaymentPlanView';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { RenewContractModal } from './components/RenewContractModal';
 import { VehiclesView } from './components/VehiclesView';
 import {
   changeOwnPassword,
@@ -55,6 +57,7 @@ import {
   isAuthMutationInProgress,
   payObligationApi,
   payVehicleExpenseInstallmentApi,
+  renewObligationContractApi,
   restoreSessionFromFirebaseUser,
   restoreWorkspaceApi,
   saveUserPlanSettings,
@@ -71,6 +74,7 @@ import {
   updateVehicleExpenseApi,
   type AuthSessionResponse,
   type ObligationDraftInput,
+  type RenewContractInput,
   type VehicleDraftInput,
   type VehicleExpenseDraftInput,
   type WorkspaceResponse,
@@ -80,12 +84,14 @@ import { auth } from './lib/firebase';
 import { exportBackupJsonFile } from './lib/persistentMirror';
 import {
   computePaymentPlan,
+  daysUntilDate,
   formatCurrency,
   formatShortDate,
   getObligationUrgency,
 } from './lib/financeUtils';
 import {
   CATEGORY_META,
+  CONTRACT_PERIOD_META,
   DEFAULT_APP_CONFIG,
   KIND_META,
   type AppConfig,
@@ -155,6 +161,7 @@ export default function App() {
   const [obligationModalOpen, setObligationModalOpen] = useState(false);
   const [editingObligation, setEditingObligation] = useState<Obligation | null>(null);
   const [payingObligation, setPayingObligation] = useState<Obligation | null>(null);
+  const [renewingObligation, setRenewingObligation] = useState<Obligation | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [seeding, setSeeding] = useState(false);
 
@@ -389,6 +396,12 @@ export default function App() {
           years.add(String(contractStartYear));
         }
       }
+      if (ob.contractEndDate && ob.contractEndDate.length >= 4) {
+        const contractEndYear = Number(ob.contractEndDate.slice(0, 4));
+        if (Number.isFinite(contractEndYear)) {
+          years.add(String(contractEndYear));
+        }
+      }
       if (ob.nextDueDate && ob.nextDueDate.length >= 4) {
         const startYear = Number(ob.nextDueDate.slice(0, 4));
         if (Number.isFinite(startYear)) {
@@ -422,6 +435,7 @@ export default function App() {
   const obligationMatchesYear = (ob: Obligation, targetYearStr: string): boolean => {
     if (targetYearStr === 'all') return true;
     if (ob.startDate && ob.startDate.startsWith(targetYearStr)) return true;
+    if (ob.contractEndDate && ob.contractEndDate.startsWith(targetYearStr)) return true;
     if (ob.nextDueDate.startsWith(targetYearStr)) return true;
     const obPayments = paymentsByObligation.get(ob.id);
     if (obPayments?.some((p) => p.paidDate.startsWith(targetYearStr))) return true;
@@ -558,6 +572,14 @@ export default function App() {
     );
     setObligations(nextObligations);
     setPayments(nextPayments);
+  };
+
+  const handleRenewContract = async (id: string, input: RenewContractInput) => {
+    const res = await renewObligationContractApi(token, id, input);
+    const nextObligations = obligations
+      .map((o) => (o.id === res.obligation.id ? res.obligation : o))
+      .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
+    setObligations(nextObligations);
   };
 
   const handleDeleteObligation = async (id: string) => {
@@ -1031,6 +1053,7 @@ export default function App() {
               defaultAlertDays={effectiveSettings.defaultAlertDays}
               onUpdateAlertDays={handleUpdateAlertDays}
               onPayClick={(ob) => setPayingObligation(ob)}
+              onRenewClick={(ob) => setRenewingObligation(ob)}
             />
           )}
 
@@ -1407,6 +1430,26 @@ export default function App() {
                                           </span>
                                         </>
                                       )}
+                                      {ob.kind === 'recurring' && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span>
+                                            Contrato{' '}
+                                            {
+                                              CONTRACT_PERIOD_META[ob.contractPeriod ?? 'monthly']
+                                                .shortLabel
+                                            }
+                                          </span>
+                                          {ob.contractEndDate && (
+                                            <>
+                                              <span aria-hidden="true">·</span>
+                                              <span className="font-mono tabular-nums">
+                                                Até {formatShortDate(ob.contractEndDate)}
+                                              </span>
+                                            </>
+                                          )}
+                                        </>
+                                      )}
                                       {ob.kind === 'installment' && (ob.downPayment ?? 0) > 0 && (
                                         <>
                                           <span aria-hidden="true">·</span>
@@ -1455,12 +1498,39 @@ export default function App() {
 
                               <td className="py-3.5 px-4">
                                 {ob.kind === 'recurring' ? (
-                                  <div className="text-xs text-slate-600 dark:text-slate-300">
-                                    Recorrente ·{' '}
-                                    <span className="font-mono tabular-nums">
-                                      {ob.paidInstallments} meses pagos
-                                    </span>
-                                  </div>
+                                  (() => {
+                                    const endDays = ob.contractEndDate
+                                      ? daysUntilDate(ob.contractEndDate)
+                                      : null;
+                                    const nearEnd = endDays !== null && endDays <= 15;
+                                    return (
+                                      <div className="text-xs space-y-0.5">
+                                        <div className="text-slate-700 dark:text-slate-200 font-medium">
+                                          {CONTRACT_PERIOD_META[ob.contractPeriod ?? 'monthly'].shortLabel}
+                                          {' · '}
+                                          <span className="font-mono tabular-nums">
+                                            {ob.paidInstallments} meses pagos
+                                          </span>
+                                        </div>
+                                        {ob.contractEndDate ? (
+                                          <div
+                                            className={`text-[11px] font-mono tabular-nums ${
+                                              nearEnd
+                                                ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                                : 'text-slate-500 dark:text-slate-400'
+                                            }`}
+                                          >
+                                            {ob.autoRenew ? 'Renova auto.' : 'Termina'} em{' '}
+                                            {formatShortDate(ob.contractEndDate)}
+                                          </div>
+                                        ) : (
+                                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                            {ob.autoRenew ? 'Renovação automática' : 'Renovação manual'}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()
                                 ) : (
                                   <div className="w-40 space-y-1.5">
                                     <div className="flex items-center justify-between text-xs">
@@ -1518,6 +1588,17 @@ export default function App() {
                                         >
                                           Pagar
                                         </button>
+                                        {ob.kind === 'recurring' && (
+                                          <button
+                                            type="button"
+                                            onClick={() => setRenewingObligation(ob)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                                            title="Renovar ou alterar duração do contrato"
+                                          >
+                                            <RefreshCw className="w-3.5 h-3.5" />
+                                            Renovar
+                                          </button>
+                                        )}
                                         <button
                                           type="button"
                                           onClick={() => {
@@ -1567,6 +1648,7 @@ export default function App() {
           setEditingObligation(null);
         }}
         onSave={handleSaveObligation}
+        onRequestRenew={(ob) => setRenewingObligation(ob)}
       />
 
       <PaymentModal
@@ -1574,6 +1656,13 @@ export default function App() {
         currency={currency}
         onClose={() => setPayingObligation(null)}
         onConfirm={handleConfirmPayment}
+      />
+
+      <RenewContractModal
+        obligation={renewingObligation}
+        currency={currency}
+        onClose={() => setRenewingObligation(null)}
+        onConfirm={handleRenewContract}
       />
 
       <DataProtectionModal

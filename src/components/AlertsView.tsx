@@ -1,7 +1,8 @@
-import { AlertCircle, BellRing, CalendarCheck, CheckCircle2, Clock } from 'lucide-react';
+import { AlertCircle, BellRing, CalendarCheck, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import {
   CATEGORY_META,
+  CONTRACT_PERIOD_META,
   KIND_META,
   type CurrencyCode,
   type Obligation,
@@ -18,6 +19,7 @@ interface AlertsViewProps {
   defaultAlertDays: number;
   onUpdateAlertDays: (days: number) => Promise<void>;
   onPayClick: (ob: Obligation) => void;
+  onRenewClick?: (ob: Obligation) => void;
 }
 
 export function AlertsView({
@@ -26,6 +28,7 @@ export function AlertsView({
   defaultAlertDays,
   onUpdateAlertDays,
   onPayClick,
+  onRenewClick,
 }: AlertsViewProps) {
   const [filterMode, setFilterMode] = useState<'urgent' | 'all_upcoming'>('urgent');
   const [savingDays, setSavingDays] = useState(false);
@@ -219,6 +222,22 @@ export function AlertsView({
                         <span>{ob.provider}</span>
                       </>
                     )}
+                    {ob.kind === 'recurring' && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          Contrato {CONTRACT_PERIOD_META[ob.contractPeriod ?? 'monthly'].shortLabel}
+                        </span>
+                        {ob.contractEndDate && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">
+                              Até {formatShortDate(ob.contractEndDate)}
+                            </span>
+                          </>
+                        )}
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
                       Vence em {formatShortDate(ob.nextDueDate)}
@@ -226,8 +245,8 @@ export function AlertsView({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between sm:justify-end gap-5 shrink-0">
-                  <div className="text-left sm:text-right">
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 flex-wrap">
+                  <div className="text-left sm:text-right mr-2">
                     <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                       {formatCurrency(ob.installmentAmount, currency)}
                     </div>
@@ -237,6 +256,16 @@ export function AlertsView({
                       </div>
                     )}
                   </div>
+                  {ob.kind === 'recurring' && onRenewClick && (
+                    <button
+                      type="button"
+                      onClick={() => onRenewClick(ob)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Renovar
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onPayClick(ob)}

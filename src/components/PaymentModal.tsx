@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   BLUEPRINT_LIMITS,
   CATEGORY_META,
+  CONTRACT_PERIOD_META,
   type CurrencyCode,
   type Obligation,
 } from '../types/finance';
@@ -200,6 +201,22 @@ export function PaymentModal({
                   </span>
                 )}
               </div>
+              {!isDebt && (
+                <div className="text-right">
+                  <span className="text-slate-500 dark:text-slate-400 block">
+                    Contrato {CONTRACT_PERIOD_META[obligation.contractPeriod ?? 'monthly'].shortLabel}
+                  </span>
+                  {obligation.contractEndDate ? (
+                    <span className="font-mono font-medium text-slate-800 dark:text-slate-200 tabular-nums">
+                      Até {formatShortDate(obligation.contractEndDate)}
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {obligation.autoRenew ? 'Renovação automática' : 'Renovação manual'}
+                    </span>
+                  )}
+                </div>
+              )}
               {isDebt && (
                 <div className="text-right">
                   <span className="text-slate-500 dark:text-slate-400 block">

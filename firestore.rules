@@ -71,6 +71,10 @@ service cloud.firestore {
       return kind in ['installment', 'card_debt', 'recurring'];
     }
 
+    function isValidContractPeriod(period) {
+      return period in ['monthly', 'quarterly', 'semiannual', 'annual'];
+    }
+
     function isValidStatus(status) {
       return status in ['active', 'paid_off', 'paused'];
     }
@@ -185,7 +189,8 @@ service cloud.firestore {
         'ownerId', 'title', 'provider', 'category', 'kind',
         'installmentAmount', 'downPayment', 'totalAmount', 'remainingAmount',
         'totalInstallments', 'paidInstallments', 'interestRateMonthly',
-        'startDate', 'nextDueDate', 'alertDaysBefore', 'status', 'notes',
+        'startDate', 'nextDueDate', 'contractPeriod', 'contractEndDate',
+        'autoRenew', 'alertDaysBefore', 'status', 'notes',
         'createdAt', 'updatedAt'
       ]) &&
       data.ownerId is string &&
@@ -219,6 +224,9 @@ service cloud.firestore {
       data.interestRateMonthly <= 100 &&
       (!('startDate' in data) || isValidOptionalDateString(data.startDate)) &&
       isValidDateString(data.nextDueDate) &&
+      (!('contractPeriod' in data) || isValidContractPeriod(data.contractPeriod)) &&
+      (!('contractEndDate' in data) || isValidOptionalDateString(data.contractEndDate)) &&
+      (!('autoRenew' in data) || data.autoRenew is bool) &&
       data.alertDaysBefore is number &&
       data.alertDaysBefore >= 0 &&
       data.alertDaysBefore <= 60 &&
@@ -432,12 +440,14 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'remainingAmount', 'paidInstallments', 'nextDueDate', 'status', 'updatedAt'
+              'remainingAmount', 'paidInstallments', 'nextDueDate',
+              'status', 'startDate', 'contractEndDate', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'provider', 'category', 'kind', 'installmentAmount',
               'downPayment', 'totalAmount', 'remainingAmount', 'totalInstallments',
               'paidInstallments', 'interestRateMonthly', 'startDate', 'nextDueDate',
+              'contractPeriod', 'contractEndDate', 'autoRenew',
               'alertDaysBefore', 'status', 'notes', 'updatedAt'
             ])
           );
