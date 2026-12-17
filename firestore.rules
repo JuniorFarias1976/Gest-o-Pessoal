@@ -1,16 +1,31 @@
 rules_version = '2';
-
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Global Safety Net (Default Deny)
+    // Default Deny catch-all
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // --- Global Primitives ---
-    function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    // =========================================================================
+    // Core Auth, Path & Data Access Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/appAdmins/$(request.auth.uid));
+    }
+
+    function isActiveAccount(userId) {
+      return exists(/databases/$(database)/documents/accounts/$(userId))
+        && get(/databases/$(database)/documents/accounts/$(userId)).data.isActive == true;
     }
 
     function incoming() {
@@ -21,539 +36,483 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+    function affectedKeys() {
+      return incoming().diff(existing()).affectedKeys();
     }
 
-    function callerEmailLower() {
-      return request.auth.token.email is string ? request.auth.token.email.lower() : '';
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function callerEmailId() {
-      return callerEmailLower().replace('[^a-z0-9]', '_');
+    function isValidIsoDate(val) {
+      return val is string
+        && val.size() == 10
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
-    function isBootstrappedAdmin() {
-      return isSignedIn() && callerEmailLower() == 'joseramaojr@gmail.com';
+    function isValidOptionalIsoDate(val) {
+      return val is string
+        && (val.size() == 0 || (val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
     }
 
-    function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+    function isValidCategory(val) {
+      return val in ['cards', 'gym', 'telecom', 'financing', 'other'];
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    function isValidCurrency(val) {
+      return val in ['EUR', 'BRL', 'USD'];
     }
 
-    function isValidDateString(val) {
-      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    function isValidStrategy(val) {
+      return val in ['avalanche', 'snowball', 'due_date'];
     }
 
-    function isValidOptionalDateString(val) {
-      return val is string && (val == '' || isValidDateString(val));
+    function isValidTheme(val) {
+      return val in ['classic', 'executive'];
     }
 
-    function isValidCategory(cat) {
-      return cat in ['cards', 'gym', 'telecom', 'financing', 'other'];
+    function isValidVehicleCategory(val) {
+      return val in ['iuc', 'inspection', 'insurance', 'installment', 'workshop', 'fuel', 'tolls', 'other'];
     }
 
-    function isValidVehicleCategory(cat) {
-      return cat in ['iuc', 'inspection', 'insurance', 'installment', 'workshop', 'fuel', 'tolls', 'other'];
+    // =========================================================================
+    // Entity Schema Validators (Blueprint Synchronized)
+    // =========================================================================
+    function isValidSetupMeta(data) {
+      return data.keys().hasAll(['initialized', 'appName', 'appSubtitle', 'environmentTheme', 'updatedAt'])
+        && data.keys().hasOnly(['initialized', 'appName', 'appSubtitle', 'environmentTheme', 'updatedAt'])
+        && data.initialized == true
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
+        && data.appSubtitle is string && data.appSubtitle.size() <= 140
+        && isValidTheme(data.environmentTheme)
+        && data.updatedAt == request.time;
     }
 
-    function isValidKind(kind) {
-      return kind in ['installment', 'card_debt', 'recurring'];
-    }
-
-    function isValidStatus(status) {
-      return status in ['active', 'paid_off', 'paused'];
-    }
-
-    function isValidStrategy(strategy) {
-      return strategy in ['avalanche', 'snowball', 'due_date'];
-    }
-
-    function isValidCurrency(curr) {
-      return curr in ['EUR', 'BRL', 'USD'];
-    }
-
-    function isValidRole(role) {
-      return role in ['user', 'admin'];
-    }
-
-    function hasManagedInvite() {
-      return isSignedIn() &&
-        callerEmailId().size() >= 1 &&
-        exists(/databases/$(database)/documents/managedUsers/$(callerEmailId()));
-    }
-
-    function managedInviteData() {
-      return get(/databases/$(database)/documents/managedUsers/$(callerEmailId())).data;
-    }
-
-    function isSelfRegistrationAllowed() {
-      return !exists(/databases/$(database)/documents/appConfig/global) ||
-        get(/databases/$(database)/documents/appConfig/global).data.allowSelfRegistration == true;
-    }
-
-    function isAccountAllowedToEnter() {
-      return isAdmin() || (
-        hasManagedInvite()
-          ? managedInviteData().isActive == true
-          : isSelfRegistrationAllowed()
-      );
-    }
-
-    function expectedRoleForCaller() {
-      return isBootstrappedAdmin()
-        ? 'admin'
-        : (hasManagedInvite() && managedInviteData().role == 'admin' ? 'admin' : 'user');
-    }
-
-    // --- Validation Blueprints ---
     function isValidAppConfig(data) {
       return data.keys().hasAll([
-        'appName', 'appSubtitle', 'defaultCurrency', 'defaultAlertDays',
-        'defaultPayoffStrategy', 'defaultMonthlyBudget', 'allowSelfRegistration',
-        'allowSampleDataButton', 'enabledCategories', 'maintenanceNotice',
-        'updatedBy', 'updatedAt'
-      ]) && data.keys().hasOnly([
-        'appName', 'appSubtitle', 'defaultCurrency', 'defaultAlertDays',
-        'defaultPayoffStrategy', 'defaultMonthlyBudget', 'allowSelfRegistration',
-        'allowSampleDataButton', 'enabledCategories', 'maintenanceNotice',
-        'updatedBy', 'updatedAt'
-      ]) &&
-      data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60 &&
-      data.appSubtitle is string && data.appSubtitle.size() <= 140 &&
-      isValidCurrency(data.defaultCurrency) &&
-      data.defaultAlertDays is number && data.defaultAlertDays >= 0 && data.defaultAlertDays <= 60 &&
-      isValidStrategy(data.defaultPayoffStrategy) &&
-      data.defaultMonthlyBudget is number && data.defaultMonthlyBudget >= 0 && data.defaultMonthlyBudget <= 10000000 &&
-      data.allowSelfRegistration is bool &&
-      data.allowSampleDataButton is bool &&
-      data.enabledCategories is list &&
-      data.enabledCategories.size() >= 1 &&
-      data.enabledCategories.size() <= 5 &&
-      data.enabledCategories[0] is string &&
-      data.enabledCategories.hasOnly(['cards', 'gym', 'telecom', 'financing', 'other']) &&
-      data.maintenanceNotice is string && data.maintenanceNotice.size() <= 240 &&
-      data.updatedBy is string && data.updatedBy == request.auth.uid &&
-      data.updatedAt is timestamp;
+          'appName', 'appSubtitle', 'environmentTheme', 'defaultCurrency',
+          'defaultAlertDays', 'defaultPayoffStrategy', 'defaultMonthlyBudget',
+          'allowSampleDataButton', 'enabledCategories', 'maintenanceNotice',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'appName', 'appSubtitle', 'environmentTheme', 'defaultCurrency',
+          'defaultAlertDays', 'defaultPayoffStrategy', 'defaultMonthlyBudget',
+          'allowSampleDataButton', 'enabledCategories', 'maintenanceNotice',
+          'updatedBy', 'updatedAt'
+        ])
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
+        && data.appSubtitle is string && data.appSubtitle.size() <= 140
+        && isValidTheme(data.environmentTheme)
+        && isValidCurrency(data.defaultCurrency)
+        && data.defaultAlertDays is number && data.defaultAlertDays >= 0 && data.defaultAlertDays <= 60
+        && isValidStrategy(data.defaultPayoffStrategy)
+        && data.defaultMonthlyBudget is number && data.defaultMonthlyBudget >= 0 && data.defaultMonthlyBudget <= 10000000
+        && data.allowSampleDataButton is bool
+        && data.enabledCategories is list && data.enabledCategories.size() >= 1 && data.enabledCategories.size() <= 5
+        && data.maintenanceNotice is string && data.maintenanceNotice.size() <= 240
+        && isValidId(data.updatedBy)
+        && data.updatedAt == request.time;
     }
 
-    function isValidManagedAccount(data) {
+    function isValidAdminMarker(data, targetUid) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && data.uid == targetUid
+        && isValidId(data.grantedBy)
+        && data.createdAt == request.time;
+    }
+
+    function isValidUserAccount(data, targetUid) {
       return data.keys().hasAll([
-        'email', 'displayName', 'role', 'isActive', 'uid',
-        'createdBy', 'createdAt', 'updatedAt'
-      ]) && data.keys().hasOnly([
-        'email', 'displayName', 'role', 'isActive', 'uid',
-        'createdBy', 'createdAt', 'updatedAt'
-      ]) &&
-      data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
-      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
-      isValidRole(data.role) &&
-      data.isActive is bool &&
-      data.uid is string && data.uid.size() <= 128 &&
-      data.createdBy is string && isValidId(data.createdBy) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+          'ownerId', 'username', 'usernameLower', 'displayName', 'role', 'isActive',
+          'monthlyBudget', 'payoffStrategy', 'defaultAlertDays', 'currency',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'username', 'usernameLower', 'displayName', 'role', 'isActive',
+          'monthlyBudget', 'payoffStrategy', 'defaultAlertDays', 'currency',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == targetUid
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 40
+        && data.username.matches('^[a-zA-Z0-9_.-]+$')
+        && data.usernameLower is string && data.usernameLower.size() >= 2 && data.usernameLower.size() <= 40
+        && data.usernameLower.matches('^[a-z0-9_.-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.role in ['user', 'admin']
+        && data.isActive is bool
+        && data.monthlyBudget is number && data.monthlyBudget >= 0 && data.monthlyBudget <= 10000000
+        && isValidStrategy(data.payoffStrategy)
+        && data.defaultAlertDays is number && data.defaultAlertDays >= 0 && data.defaultAlertDays <= 60
+        && isValidCurrency(data.currency)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
     }
 
-    function isValidAdminMarker(data, targetUserId) {
-      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'grantedBy', 'createdAt']) &&
-        data.uid is string && data.uid == targetUserId &&
-        data.grantedBy is string && isValidId(data.grantedBy) &&
-        data.createdAt is timestamp;
-    }
-
-    function isValidUserPlanSettings(data, userId) {
+    function isValidObligation(data, targetUid) {
       return data.keys().hasAll([
-        'ownerId', 'role', 'isActive', 'monthlyBudget', 'payoffStrategy',
-        'defaultAlertDays', 'currency', 'createdAt', 'updatedAt'
-      ]) && data.keys().hasOnly([
-        'ownerId', 'role', 'isActive', 'monthlyBudget', 'payoffStrategy',
-        'defaultAlertDays', 'currency', 'createdAt', 'updatedAt'
-      ]) &&
-      data.ownerId is string &&
-      data.ownerId == userId &&
-      isValidRole(data.role) &&
-      data.isActive is bool &&
-      data.monthlyBudget is number &&
-      data.monthlyBudget >= 0 &&
-      data.monthlyBudget <= 10000000 &&
-      isValidStrategy(data.payoffStrategy) &&
-      data.defaultAlertDays is number &&
-      data.defaultAlertDays >= 0 &&
-      data.defaultAlertDays <= 60 &&
-      isValidCurrency(data.currency) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+          'ownerId', 'title', 'provider', 'category', 'kind', 'installmentAmount',
+          'totalAmount', 'remainingAmount', 'totalInstallments', 'paidInstallments',
+          'interestRateMonthly', 'nextDueDate', 'alertDaysBefore', 'status',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'provider', 'category', 'kind', 'installmentAmount',
+          'totalAmount', 'remainingAmount', 'totalInstallments', 'paidInstallments',
+          'interestRateMonthly', 'nextDueDate', 'alertDaysBefore', 'status',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == targetUid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.provider is string && data.provider.size() <= 80
+        && isValidCategory(data.category)
+        && data.kind in ['installment', 'card_debt', 'recurring']
+        && data.installmentAmount is number && data.installmentAmount >= 0 && data.installmentAmount <= 10000000
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 100000000
+        && data.remainingAmount is number && data.remainingAmount >= 0 && data.remainingAmount <= 100000000
+        && data.totalInstallments is number && data.totalInstallments >= 0 && data.totalInstallments <= 600
+        && data.paidInstallments is number && data.paidInstallments >= 0 && data.paidInstallments <= 600
+        && data.interestRateMonthly is number && data.interestRateMonthly >= 0 && data.interestRateMonthly <= 100
+        && isValidIsoDate(data.nextDueDate)
+        && data.alertDaysBefore is number && data.alertDaysBefore >= 0 && data.alertDaysBefore <= 60
+        && data.status in ['active', 'paid_off', 'paused']
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
     }
 
-    function isValidObligation(data, userId) {
+    function isValidPaymentRecord(data, targetUid) {
       return data.keys().hasAll([
-        'ownerId', 'title', 'provider', 'category', 'kind',
-        'installmentAmount', 'totalAmount', 'remainingAmount',
-        'totalInstallments', 'paidInstallments', 'interestRateMonthly',
-        'nextDueDate', 'alertDaysBefore', 'status', 'notes',
-        'createdAt', 'updatedAt'
-      ]) && data.keys().hasOnly([
-        'ownerId', 'title', 'provider', 'category', 'kind',
-        'installmentAmount', 'totalAmount', 'remainingAmount',
-        'totalInstallments', 'paidInstallments', 'interestRateMonthly',
-        'nextDueDate', 'alertDaysBefore', 'status', 'notes',
-        'createdAt', 'updatedAt'
-      ]) &&
-      data.ownerId is string &&
-      data.ownerId == userId &&
-      data.ownerId == request.auth.uid &&
-      data.title is string &&
-      data.title.size() >= 1 &&
-      data.title.size() <= 100 &&
-      data.provider is string &&
-      data.provider.size() <= 80 &&
-      isValidCategory(data.category) &&
-      isValidKind(data.kind) &&
-      data.installmentAmount is number &&
-      data.installmentAmount > 0 &&
-      data.installmentAmount <= 10000000 &&
-      data.totalAmount is number &&
-      data.totalAmount >= 0 &&
-      data.totalAmount <= 100000000 &&
-      data.remainingAmount is number &&
-      data.remainingAmount >= 0 &&
-      data.remainingAmount <= 100000000 &&
-      data.totalInstallments is number &&
-      data.totalInstallments >= 0 &&
-      data.totalInstallments <= 600 &&
-      data.paidInstallments is number &&
-      data.paidInstallments >= 0 &&
-      data.paidInstallments <= 600 &&
-      data.interestRateMonthly is number &&
-      data.interestRateMonthly >= 0 &&
-      data.interestRateMonthly <= 100 &&
-      isValidDateString(data.nextDueDate) &&
-      data.alertDaysBefore is number &&
-      data.alertDaysBefore >= 0 &&
-      data.alertDaysBefore <= 60 &&
-      isValidStatus(data.status) &&
-      data.notes is string &&
-      data.notes.size() <= 300 &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+          'ownerId', 'obligationId', 'obligationTitle', 'category',
+          'amount', 'paidDate', 'installmentNumber', 'note', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'obligationId', 'obligationTitle', 'category',
+          'amount', 'paidDate', 'installmentNumber', 'note', 'createdAt'
+        ])
+        && data.ownerId == targetUid
+        && isValidId(data.obligationId)
+        && data.obligationTitle is string && data.obligationTitle.size() >= 1 && data.obligationTitle.size() <= 100
+        && isValidCategory(data.category)
+        && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && isValidIsoDate(data.paidDate)
+        && data.installmentNumber is number && data.installmentNumber >= 0 && data.installmentNumber <= 600
+        && data.note is string && data.note.size() <= 200
+        && data.createdAt == request.time;
     }
 
-    function isValidPaymentRecord(data, userId) {
+    function isValidVehicle(data, targetUid) {
       return data.keys().hasAll([
-        'ownerId', 'obligationId', 'obligationTitle', 'category',
-        'amount', 'paidDate', 'installmentNumber', 'note', 'createdAt'
-      ]) && data.keys().hasOnly([
-        'ownerId', 'obligationId', 'obligationTitle', 'category',
-        'amount', 'paidDate', 'installmentNumber', 'note', 'createdAt'
-      ]) &&
-      data.ownerId is string &&
-      data.ownerId == userId &&
-      data.ownerId == request.auth.uid &&
-      isValidId(data.obligationId) &&
-      data.obligationTitle is string &&
-      data.obligationTitle.size() >= 1 &&
-      data.obligationTitle.size() <= 100 &&
-      isValidCategory(data.category) &&
-      data.amount is number &&
-      data.amount > 0 &&
-      data.amount <= 10000000 &&
-      isValidDateString(data.paidDate) &&
-      data.installmentNumber is number &&
-      data.installmentNumber >= 0 &&
-      data.installmentNumber <= 600 &&
-      data.note is string &&
-      data.note.size() <= 200 &&
-      data.createdAt is timestamp;
+          'ownerId', 'name', 'plate', 'year', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'plate', 'year', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == targetUid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.plate is string && data.plate.size() <= 20
+        && data.year is number && data.year >= 0 && data.year <= 2100
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
     }
 
-    function isValidVehicle(data, userId) {
+    function isValidVehicleExpense(data, targetUid) {
       return data.keys().hasAll([
-        'ownerId', 'name', 'plate', 'year', 'notes', 'createdAt', 'updatedAt'
-      ]) && data.keys().hasOnly([
-        'ownerId', 'name', 'plate', 'year', 'notes', 'createdAt', 'updatedAt'
-      ]) &&
-      data.ownerId is string &&
-      data.ownerId == userId &&
-      data.ownerId == request.auth.uid &&
-      data.name is string &&
-      data.name.size() >= 1 &&
-      data.name.size() <= 80 &&
-      data.plate is string &&
-      data.plate.size() <= 20 &&
-      data.year is number &&
-      (data.year == 0 || (data.year >= 1950 && data.year <= 2100)) &&
-      data.notes is string &&
-      data.notes.size() <= 300 &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
+          'ownerId', 'vehicleId', 'category', 'title', 'provider', 'amount',
+          'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
+          'totalInstallments', 'paidInstallments', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'vehicleId', 'category', 'title', 'provider', 'amount',
+          'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
+          'totalInstallments', 'paidInstallments', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == targetUid
+        && isValidId(data.vehicleId)
+        && isValidVehicleCategory(data.category)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.provider is string && data.provider.size() <= 80
+        && data.amount is number && data.amount >= 0 && data.amount <= 100000000
+        && isValidIsoDate(data.date)
+        && isValidOptionalIsoDate(data.dueDate)
+        && data.isPaid is bool
+        && data.odometerKm is number && data.odometerKm >= 0 && data.odometerKm <= 10000000
+        && data.downPayment is number && data.downPayment >= 0 && data.downPayment <= 100000000
+        && data.totalInstallments is number && data.totalInstallments >= 0 && data.totalInstallments <= 600
+        && data.paidInstallments is number && data.paidInstallments >= 0 && data.paidInstallments <= 600
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
     }
 
-    function isValidVehicleExpense(data, userId) {
-      return data.keys().hasAll([
-        'ownerId', 'vehicleId', 'category', 'title', 'provider', 'amount',
-        'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
-        'totalInstallments', 'paidInstallments', 'notes', 'createdAt', 'updatedAt'
-      ]) && data.keys().hasOnly([
-        'ownerId', 'vehicleId', 'category', 'title', 'provider', 'amount',
-        'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
-        'totalInstallments', 'paidInstallments', 'notes', 'createdAt', 'updatedAt'
-      ]) &&
-      data.ownerId is string &&
-      data.ownerId == userId &&
-      data.ownerId == request.auth.uid &&
-      isValidId(data.vehicleId) &&
-      isValidVehicleCategory(data.category) &&
-      data.title is string &&
-      data.title.size() >= 1 &&
-      data.title.size() <= 100 &&
-      data.provider is string &&
-      data.provider.size() <= 80 &&
-      data.amount is number &&
-      data.amount > 0 &&
-      data.amount <= 10000000 &&
-      isValidDateString(data.date) &&
-      isValidOptionalDateString(data.dueDate) &&
-      data.isPaid is bool &&
-      data.odometerKm is number &&
-      data.odometerKm >= 0 &&
-      data.odometerKm <= 5000000 &&
-      data.downPayment is number &&
-      data.downPayment >= 0 &&
-      data.downPayment <= 100000000 &&
-      data.totalInstallments is number &&
-      data.totalInstallments >= 0 &&
-      data.totalInstallments <= 600 &&
-      data.paidInstallments is number &&
-      data.paidInstallments >= 0 &&
-      data.paidInstallments <= 600 &&
-      (data.totalInstallments == 0 || data.paidInstallments <= data.totalInstallments) &&
-      data.notes is string &&
-      data.notes.size() <= 300 &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
-    }
-
-    // --- Collection Rules ---
-    match /appConfig/{configId} {
-      allow get: if isValidId(configId) && configId == 'global' && isSignedIn();
+    // =========================================================================
+    // 1. Public Non-PII Setup Metadata (/appMeta/setup)
+    // =========================================================================
+    match /appMeta/{metaId} {
+      allow get: if metaId == 'setup';
       allow list: if false;
-      allow create: if isValidId(configId) && configId == 'global' && isAdmin() &&
-        isValidAppConfig(incoming()) &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(configId) && configId == 'global' && isAdmin() &&
-        isValidAppConfig(incoming()) &&
-        incoming().updatedAt == request.time;
+      allow create: if metaId == 'setup'
+        && isSignedIn()
+        && !exists(/databases/$(database)/documents/appMeta/setup)
+        && isValidSetupMeta(incoming())
+        && existsAfter(/databases/$(database)/documents/appAdmins/$(request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/appSettings/global)
+        && existsAfter(/databases/$(database)/documents/accounts/$(request.auth.uid));
+      allow update: if metaId == 'setup'
+        && isAdmin()
+        && isValidSetupMeta(incoming())
+        && incoming().initialized == existing().initialized
+        && affectedKeys().hasOnly(['appName', 'appSubtitle', 'environmentTheme', 'updatedAt']);
       allow delete: if false;
     }
 
-    match /managedUsers/{accountId} {
-      allow get: if isValidId(accountId) && (
-        isAdmin() ||
-        (isSignedIn() && accountId == callerEmailId())
-      );
-      allow list: if isAdmin();
-      allow create: if isValidId(accountId) &&
-        isValidManagedAccount(incoming()) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time && (
-          (isAdmin() && incoming().createdBy == request.auth.uid) ||
-          (
-            isSignedIn() &&
-            accountId == callerEmailId() &&
-            incoming().email == callerEmailLower() &&
-            incoming().uid == request.auth.uid &&
-            incoming().createdBy == request.auth.uid &&
-            incoming().role == expectedRoleForCaller() &&
-            incoming().isActive == true &&
-            isSelfRegistrationAllowed()
+    // =========================================================================
+    // 2. Global App Configuration (/appSettings/global)
+    // =========================================================================
+    match /appSettings/{configId} {
+      allow get: if isSignedIn() && configId == 'global';
+      allow list: if false;
+      allow create: if configId == 'global'
+        && isSignedIn()
+        && isValidAppConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && (
+          isAdmin()
+          || (
+            !exists(/databases/$(database)/documents/appMeta/setup)
+            && existsAfter(/databases/$(database)/documents/appMeta/setup)
+            && existsAfter(/databases/$(database)/documents/appAdmins/$(request.auth.uid))
           )
         );
-      allow update: if isValidId(accountId) &&
-        isValidManagedAccount(incoming()) &&
-        incoming().email == existing().email &&
-        incoming().createdBy == existing().createdBy &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          (
-            isAdmin() &&
-            (existing().email != 'joseramaojr@gmail.com' || (incoming().role == 'admin' && incoming().isActive == true)) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'role', 'isActive', 'uid', 'updatedAt'
-            ])
-          ) ||
-          (
-            isSignedIn() &&
-            accountId == callerEmailId() &&
-            existing().isActive == true &&
-            incoming().role == existing().role &&
-            incoming().isActive == existing().isActive &&
-            incoming().uid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'uid', 'displayName', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isValidId(accountId) && isAdmin() &&
-        existing().email != 'joseramaojr@gmail.com';
+      allow update: if configId == 'global'
+        && isAdmin()
+        && isValidAppConfig(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && affectedKeys().hasOnly([
+          'appName', 'appSubtitle', 'environmentTheme', 'defaultCurrency',
+          'defaultAlertDays', 'defaultPayoffStrategy', 'defaultMonthlyBudget',
+          'allowSampleDataButton', 'enabledCategories', 'maintenanceNotice',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
 
-    match /admins/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    // =========================================================================
+    // 3. Admin Privilege Markers (/appAdmins/{userId})
+    // =========================================================================
+    match /appAdmins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) &&
-        isValidAdminMarker(incoming(), userId) &&
-        incoming().createdAt == request.time && (
-          (isAdmin() && incoming().grantedBy == request.auth.uid) ||
-          (
-            isOwner(userId) &&
-            expectedRoleForCaller() == 'admin' &&
-            incoming().grantedBy == request.auth.uid
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidAdminMarker(incoming(), userId)
+        && incoming().grantedBy == request.auth.uid
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && !exists(/databases/$(database)/documents/appMeta/setup)
+            && existsAfter(/databases/$(database)/documents/appMeta/setup)
           )
         );
       allow update: if false;
-      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
     }
 
-    match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    // =========================================================================
+    // 4. User Accounts & Private Financial Subcollections (/accounts/{userId})
+    // =========================================================================
+    match /accounts/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) && isOwner(userId) &&
-        isAccountAllowedToEnter() &&
-        isValidUserPlanSettings(incoming(), userId) &&
-        incoming().ownerId == request.auth.uid &&
-        incoming().role == expectedRoleForCaller() &&
-        incoming().isActive == true &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(userId) &&
-        isValidUserPlanSettings(incoming(), userId) &&
-        incoming().ownerId == existing().ownerId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          (
-            isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'role', 'isActive', 'monthlyBudget', 'payoffStrategy',
-              'defaultAlertDays', 'currency', 'updatedAt'
-            ])
-          ) ||
-          (
-            isOwner(userId) &&
-            (
-              (
-                'role' in existing() &&
-                existing().isActive == true &&
-                incoming().role == existing().role &&
-                incoming().isActive == existing().isActive &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'monthlyBudget', 'payoffStrategy', 'defaultAlertDays', 'currency', 'updatedAt'
-                ])
-              ) ||
-              (
-                !('role' in existing()) &&
-                incoming().role == expectedRoleForCaller() &&
-                incoming().isActive == true &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'role', 'isActive', 'updatedAt'
-                ])
-              )
-            )
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == 'admin'
+            && incoming().isActive == true
+            && !exists(/databases/$(database)/documents/appMeta/setup)
+            && existsAfter(/databases/$(database)/documents/appMeta/setup)
+            && existsAfter(/databases/$(database)/documents/appAdmins/$(userId))
           )
         );
-      allow delete: if false;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().username == existing().username
+        && incoming().usernameLower == existing().usernameLower
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            isOwner(userId)
+            && existing().isActive == true
+            && incoming().role == existing().role
+            && incoming().isActive == existing().isActive
+            && affectedKeys().hasOnly([
+              'displayName', 'monthlyBudget', 'payoffStrategy',
+              'defaultAlertDays', 'currency', 'updatedAt'
+            ])
+          )
+          || (
+            isAdmin()
+            && affectedKeys().hasOnly(['displayName', 'role', 'isActive', 'updatedAt'])
+            && (userId != request.auth.uid || (incoming().role == 'admin' && incoming().isActive == true))
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
 
+      // Obligations Subcollection
       match /obligations/{obligationId} {
-        allow get: if isValidId(userId) && isValidId(obligationId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) &&
-          existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(obligationId) && isOwner(userId) &&
-          isValidObligation(incoming(), userId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(obligationId) && isOwner(userId) &&
-          isValidObligation(incoming(), userId) &&
-          existing().status != 'paid_off' &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'remainingAmount', 'paidInstallments', 'nextDueDate', 'status', 'updatedAt'
-            ]) ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'provider', 'category', 'kind', 'installmentAmount',
-              'totalAmount', 'remainingAmount', 'totalInstallments', 'paidInstallments',
-              'interestRateMonthly', 'nextDueDate', 'alertDaysBefore', 'status',
-              'notes', 'updatedAt'
-            ])
-          );
-        allow delete: if isValidId(userId) && isValidId(obligationId) && isOwner(userId);
-      }
-
-      match /payments/{paymentId} {
-        allow get: if isValidId(userId) && isValidId(paymentId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) &&
-          existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(paymentId) && isOwner(userId) &&
-          isValidPaymentRecord(incoming(), userId) &&
-          incoming().createdAt == request.time &&
-          existsAfter(/databases/$(database)/documents/users/$(userId)/obligations/$(incoming().obligationId));
-        allow update: if false;
-        allow delete: if isValidId(userId) && isValidId(paymentId) && isOwner(userId);
-      }
-
-      match /vehicles/{vehicleId} {
-        allow get: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) &&
-          existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId) &&
-          isValidVehicle(incoming(), userId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId) &&
-          isValidVehicle(incoming(), userId) &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'plate', 'year', 'notes', 'updatedAt'
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(obligationId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && isActiveAccount(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(obligationId)
+          && isActiveAccount(userId)
+          && isValidObligation(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(obligationId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid
+          && isValidObligation(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && affectedKeys().hasOnly([
+            'title', 'provider', 'category', 'kind', 'installmentAmount',
+            'totalAmount', 'remainingAmount', 'totalInstallments', 'paidInstallments',
+            'interestRateMonthly', 'nextDueDate', 'alertDaysBefore', 'status',
+            'notes', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId);
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(obligationId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid;
       }
 
-      match /vehicleExpenses/{expenseId} {
-        allow get: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) &&
-          existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
-          isValidVehicleExpense(incoming(), userId) &&
-          incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time &&
-          existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId));
-        allow update: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
-          isValidVehicleExpense(incoming(), userId) &&
-          incoming().ownerId == existing().ownerId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().updatedAt == request.time &&
-          existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId)) && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'paidInstallments', 'dueDate', 'isPaid', 'updatedAt'
-            ]) ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'vehicleId', 'category', 'title', 'provider', 'amount',
-              'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
-              'totalInstallments', 'paidInstallments', 'notes', 'updatedAt'
-            ])
+      // Payments Subcollection (Immutable History)
+      match /payments/{paymentId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(paymentId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && isActiveAccount(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(paymentId)
+          && isActiveAccount(userId)
+          && isValidPaymentRecord(incoming(), userId)
+          && (
+            exists(/databases/$(database)/documents/accounts/$(userId)/obligations/$(incoming().obligationId))
+            || existsAfter(/databases/$(database)/documents/accounts/$(userId)/obligations/$(incoming().obligationId))
           );
-        allow delete: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(paymentId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // Vehicles Subcollection
+      match /vehicles/{vehicleId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(vehicleId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && isActiveAccount(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(vehicleId)
+          && isActiveAccount(userId)
+          && isValidVehicle(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(vehicleId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid
+          && isValidVehicle(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && affectedKeys().hasOnly(['name', 'plate', 'year', 'notes', 'updatedAt']);
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(vehicleId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      // Vehicle Expenses Subcollection
+      match /vehicleExpenses/{expenseId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId)
+          && isValidId(userId)
+          && isActiveAccount(userId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isActiveAccount(userId)
+          && isValidVehicleExpense(incoming(), userId)
+          && incoming().createdAt == request.time
+          && (
+            exists(/databases/$(database)/documents/accounts/$(userId)/vehicles/$(incoming().vehicleId))
+            || existsAfter(/databases/$(database)/documents/accounts/$(userId)/vehicles/$(incoming().vehicleId))
+          );
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid
+          && isValidVehicleExpense(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && (
+            exists(/databases/$(database)/documents/accounts/$(userId)/vehicles/$(incoming().vehicleId))
+            || existsAfter(/databases/$(database)/documents/accounts/$(userId)/vehicles/$(incoming().vehicleId))
+          )
+          && affectedKeys().hasOnly([
+            'vehicleId', 'category', 'title', 'provider', 'amount',
+            'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
+            'totalInstallments', 'paidInstallments', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(expenseId)
+          && isActiveAccount(userId)
+          && existing().ownerId == request.auth.uid;
       }
     }
   }

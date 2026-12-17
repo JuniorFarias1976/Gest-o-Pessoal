@@ -59,6 +59,8 @@ import {
   restoreWorkspaceApi,
   saveUserPlanSettings,
   seedSamplesApi,
+  signOutSession,
+  subscribeWorkspaceLive,
   toggleVehicleExpensePaidApi,
   updateAdminCredentialsApi,
   updateAdminUserApi,
@@ -73,14 +75,7 @@ import {
   type WorkspaceResponse,
   type WorkspaceRestorePayload,
 } from './lib/apiClient';
-import {
-  countSnapshotItems,
-  exportBackupJsonFile,
-  loadUnmigratedStandaloneData,
-  loadWorkspaceMirror,
-  markStandaloneMigrated,
-  saveWorkspaceMirror,
-} from './lib/persistentMirror';
+import { clearLegacyLocalDataOnce, exportBackupJsonFile } from './lib/persistentMirror';
 import {
   computePaymentPlan,
   formatCurrency,
@@ -213,13 +208,11 @@ export default function App() {
   };
 
   useEffect(() => {
+    clearLegacyLocalDataOnce();
     void refreshAuthStatus();
   }, []);
 
-  const applyWorkspaceState = (
-    data: WorkspaceResponse,
-    options?: { allowEmptyOverwrite?: boolean },
-  ) => {
+  const applyWorkspaceState = (data: WorkspaceResponse) => {
     setCurrentUser(data.user);
     setAppConfig(data.appConfig);
     setSettings(data.settings);
@@ -227,65 +220,12 @@ export default function App() {
     setPayments(data.payments);
     setVehicles(data.vehicles ?? []);
     setVehicleExpenses(data.vehicleExpenses ?? []);
-    saveWorkspaceMirror(
-      data.user.username,
-      {
-        settings: data.settings,
-        obligations: data.obligations,
-        payments: data.payments,
-        vehicles: data.vehicles ?? [],
-        vehicleExpenses: data.vehicleExpenses ?? [],
-      },
-      options,
-    );
   };
 
   const loadWorkspace = async (activeToken: string) => {
     setDataLoading(true);
     try {
-      let data = await fetchWorkspace(activeToken);
-
-      // 1. Auto-migration from local mirror if the server account has zero items yet
-      if (countSnapshotItems(data) === 0) {
-        const mirror = loadWorkspaceMirror(data.user.username);
-        if (mirror && countSnapshotItems(mirror) > 0) {
-          try {
-            const restored = await restoreWorkspaceApi(activeToken, {
-              settings: mirror.settings,
-              obligations: mirror.obligations,
-              payments: mirror.payments,
-              vehicles: mirror.vehicles,
-              vehicleExpenses: mirror.vehicleExpenses,
-              overwriteSettings: true,
-              mergeNewer: true,
-            });
-            data = restored.workspace;
-          } catch (err) {
-            console.warn('Auto-migration from local mirror skipped:', err);
-          }
-        }
-      }
-
-      // 2. One-time migration of any records previously saved in standalone localStorage mode
-      const unmigratedStandalone = loadUnmigratedStandaloneData(data.user.username);
-      if (unmigratedStandalone && countSnapshotItems(unmigratedStandalone) > 0) {
-        try {
-          const restored = await restoreWorkspaceApi(activeToken, {
-            settings: unmigratedStandalone.settings,
-            obligations: unmigratedStandalone.obligations,
-            payments: unmigratedStandalone.payments,
-            vehicles: unmigratedStandalone.vehicles,
-            vehicleExpenses: unmigratedStandalone.vehicleExpenses,
-            overwriteSettings: countSnapshotItems(data) === 0,
-            mergeNewer: true,
-          });
-          data = restored.workspace;
-          markStandaloneMigrated(data.user.username);
-        } catch (err) {
-          console.warn('One-time standalone migration skipped:', err);
-        }
-      }
-
+      const data = await fetchWorkspace(activeToken);
       applyWorkspaceState(data);
       lastServerRefreshMsRef.current = Date.now();
 
@@ -312,7 +252,7 @@ export default function App() {
     if (options?.showSpinner) setManualRefreshing(true);
     try {
       const fresh = await fetchWorkspace(activeToken);
-      applyWorkspaceState(fresh, { allowEmptyOverwrite: true });
+      applyWorkspaceState(fresh);
       lastServerRefreshMsRef.current = Date.now();
       if (fresh.user.role === 'admin') {
         const usersRes = await fetchAdminUsersApi(activeToken);
@@ -326,32 +266,39 @@ export default function App() {
     }
   };
 
-  // Automatically refresh workspace from the server DB on focus, tab resume, reconnect, or tab switch
+  // Real-time Firestore sync across all devices (mobile <-> computer)
   useEffect(() => {
     if (!token) return;
 
-    const handleOnline = () => void refreshWorkspaceFromServer(token, { force: true });
-    const handleFocus = () => void refreshWorkspaceFromServer(token, { force: false });
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void refreshWorkspaceFromServer(token, { force: false });
-      }
-    };
+    const unsubscribe = subscribeWorkspaceLive(token, {
+      onAccount: (user, nextSettings) => {
+        setCurrentUser(user);
+        setSettings(nextSettings);
+      },
+      onAppConfig: (nextConfig) => {
+        setAppConfig(nextConfig);
+      },
+      onObligations: (nextObligations) => {
+        setObligations(nextObligations);
+      },
+      onPayments: (nextPayments) => {
+        setPayments(nextPayments);
+      },
+      onVehicles: (nextVehicles) => {
+        setVehicles(nextVehicles);
+      },
+      onVehicleExpenses: (nextExpenses) => {
+        setVehicleExpenses(nextExpenses);
+      },
+      onAccountRevoked: () => {
+        handleSignOut();
+      },
+    });
 
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('focus', handleFocus);
-    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('focus', handleFocus);
-      document.removeEventListener('visibilitychange', handleVisibility);
+      unsubscribe();
     };
   }, [token]);
-
-  useEffect(() => {
-    if (!token || dataLoading) return;
-    void refreshWorkspaceFromServer(token, { force: false });
-  }, [activeTab]);
 
   const handleAuthenticated = (session: AuthSessionResponse) => {
     setNeedsAdminSetup(false);
@@ -364,6 +311,7 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    void signOutSession();
     setToken(null);
     setCurrentUser(null);
     setSettings(null);
@@ -552,54 +500,31 @@ export default function App() {
     );
   }
 
-  const updateMirrorAfterMutation = (
-    next: {
-      settings?: UserPlanSettings;
-      obligations?: Obligation[];
-      payments?: PaymentRecord[];
-      vehicles?: Vehicle[];
-      vehicleExpenses?: VehicleExpense[];
-    },
-    allowEmptyOverwrite = false,
-  ) => {
-    saveWorkspaceMirror(
-      currentUser.username,
-      {
-        settings: next.settings ?? effectiveSettings,
-        obligations: next.obligations ?? obligations,
-        payments: next.payments ?? payments,
-        vehicles: next.vehicles ?? vehicles,
-        vehicleExpenses: next.vehicleExpenses ?? vehicleExpenses,
-      },
-      { allowEmptyOverwrite },
-    );
-  };
-
   const handleSaveObligation = async (draft: ObligationDraftInput) => {
     if (editingObligation) {
       const res = await updateObligationApi(token, editingObligation.id, draft);
-      const nextObligations = obligations
-        .map((o) => (o.id === editingObligation.id ? res.obligation : o))
-        .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
-      setObligations(nextObligations);
-      updateMirrorAfterMutation({ obligations: nextObligations });
+      setObligations((prev) =>
+        prev
+          .map((o) => (o.id === editingObligation.id ? res.obligation : o))
+          .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
+      );
     } else {
       const res = await createObligationApi(token, draft);
-      const nextObligations = [...obligations, res.obligation].sort((a, b) =>
-        a.nextDueDate.localeCompare(b.nextDueDate),
+      setObligations((prev) =>
+        [...prev.filter((o) => o.id !== res.obligation.id), res.obligation].sort((a, b) =>
+          a.nextDueDate.localeCompare(b.nextDueDate),
+        ),
       );
-      setObligations(nextObligations);
-      updateMirrorAfterMutation({ obligations: nextObligations });
     }
   };
 
   const handleCreateObligationDirect = async (draft: ObligationDraftInput) => {
     const res = await createObligationApi(token, draft);
-    const nextObligations = [...obligations, res.obligation].sort((a, b) =>
-      a.nextDueDate.localeCompare(b.nextDueDate),
+    setObligations((prev) =>
+      [...prev.filter((o) => o.id !== res.obligation.id), res.obligation].sort((a, b) =>
+        a.nextDueDate.localeCompare(b.nextDueDate),
+      ),
     );
-    setObligations(nextObligations);
-    updateMirrorAfterMutation({ obligations: nextObligations });
   };
 
   const handleConfirmPayment = async (options: {
@@ -611,23 +536,22 @@ export default function App() {
   }) => {
     if (!payingObligation) return;
     const res = await payObligationApi(token, payingObligation.id, options);
-    const nextObligations = obligations
-      .map((o) => (o.id === res.obligation.id ? res.obligation : o))
-      .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
-    const nextPayments = [res.payment, ...payments].sort((a, b) =>
-      b.paidDate.localeCompare(a.paidDate),
+    setObligations((prev) =>
+      prev
+        .map((o) => (o.id === res.obligation.id ? res.obligation : o))
+        .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
     );
-    setObligations(nextObligations);
-    setPayments(nextPayments);
-    updateMirrorAfterMutation({ obligations: nextObligations, payments: nextPayments });
+    setPayments((prev) =>
+      [res.payment, ...prev.filter((p) => p.id !== res.payment.id)].sort((a, b) =>
+        b.paidDate.localeCompare(a.paidDate),
+      ),
+    );
   };
 
   const handleDeleteObligation = async (id: string) => {
     await deleteObligationApi(token, id);
-    const nextObligations = obligations.filter((o) => o.id !== id);
-    setObligations(nextObligations);
+    setObligations((prev) => prev.filter((o) => o.id !== id));
     setConfirmDeleteId(null);
-    updateMirrorAfterMutation({ obligations: nextObligations }, true);
   };
 
   const handleUpdateAlertDays = async (days: number) => {
@@ -638,7 +562,6 @@ export default function App() {
       currency: effectiveSettings.currency,
     });
     setSettings(res.settings);
-    updateMirrorAfterMutation({ settings: res.settings });
   };
 
   const handleSavePlanSettings = async (updates: {
@@ -649,25 +572,23 @@ export default function App() {
   }) => {
     const res = await saveUserPlanSettings(token, updates);
     setSettings(res.settings);
-    updateMirrorAfterMutation({ settings: res.settings });
   };
 
   const handleDeletePayment = async (paymentId: string) => {
     await deletePaymentApi(token, paymentId);
-    const nextPayments = payments.filter((p) => p.id !== paymentId);
-    setPayments(nextPayments);
-    updateMirrorAfterMutation({ payments: nextPayments }, true);
+    setPayments((prev) => prev.filter((p) => p.id !== paymentId));
   };
 
   const handleSeedSamples = async () => {
     setSeeding(true);
     try {
       const res = await seedSamplesApi(token);
-      const nextObligations = [...obligations, ...res.obligations].sort((a, b) =>
-        a.nextDueDate.localeCompare(b.nextDueDate),
-      );
-      setObligations(nextObligations);
-      updateMirrorAfterMutation({ obligations: nextObligations });
+      setObligations((prev) => {
+        const ids = new Set(res.obligations.map((o) => o.id));
+        return [...prev.filter((o) => !ids.has(o.id)), ...res.obligations].sort((a, b) =>
+          a.nextDueDate.localeCompare(b.nextDueDate),
+        );
+      });
     } finally {
       setSeeding(false);
     }
@@ -676,36 +597,35 @@ export default function App() {
   // Vehicle Handlers
   const handleCreateVehicle = async (draft: VehicleDraftInput) => {
     const res = await createVehicleApi(token, draft);
-    const nextVehicles = [...vehicles, res.vehicle].sort((a, b) => a.name.localeCompare(b.name));
-    setVehicles(nextVehicles);
-    updateMirrorAfterMutation({ vehicles: nextVehicles });
+    setVehicles((prev) =>
+      [...prev.filter((v) => v.id !== res.vehicle.id), res.vehicle].sort((a, b) =>
+        a.name.localeCompare(b.name),
+      ),
+    );
   };
 
   const handleUpdateVehicle = async (id: string, draft: VehicleDraftInput) => {
     const res = await updateVehicleApi(token, id, draft);
-    const nextVehicles = vehicles
-      .map((v) => (v.id === id ? res.vehicle : v))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    setVehicles(nextVehicles);
-    updateMirrorAfterMutation({ vehicles: nextVehicles });
+    setVehicles((prev) =>
+      prev
+        .map((v) => (v.id === id ? res.vehicle : v))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    );
   };
 
   const handleDeleteVehicle = async (id: string) => {
     await deleteVehicleApi(token, id);
-    const nextVehicles = vehicles.filter((v) => v.id !== id);
-    const nextExpenses = vehicleExpenses.filter((ve) => ve.vehicleId !== id);
-    setVehicles(nextVehicles);
-    setVehicleExpenses(nextExpenses);
-    updateMirrorAfterMutation({ vehicles: nextVehicles, vehicleExpenses: nextExpenses }, true);
+    setVehicles((prev) => prev.filter((v) => v.id !== id));
+    setVehicleExpenses((prev) => prev.filter((ve) => ve.vehicleId !== id));
   };
 
   const handleCreateVehicleExpense = async (draft: VehicleExpenseDraftInput) => {
     const res = await createVehicleExpenseApi(token, draft);
-    const nextExpenses = [res.expense, ...vehicleExpenses].sort((a, b) =>
-      b.date.localeCompare(a.date),
+    setVehicleExpenses((prev) =>
+      [res.expense, ...prev.filter((ve) => ve.id !== res.expense.id)].sort((a, b) =>
+        b.date.localeCompare(a.date),
+      ),
     );
-    setVehicleExpenses(nextExpenses);
-    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
   };
 
   const handleCreateVehicleExpensesBatch = async (drafts: VehicleExpenseDraftInput[]) => {
@@ -715,27 +635,26 @@ export default function App() {
       const res = await createVehicleExpenseApi(token, draft);
       created.push(res.expense);
     }
-    const nextExpenses = [...created, ...vehicleExpenses].sort((a, b) =>
-      b.date.localeCompare(a.date),
+    const ids = new Set(created.map((e) => e.id));
+    setVehicleExpenses((prev) =>
+      [...created, ...prev.filter((ve) => !ids.has(ve.id))].sort((a, b) =>
+        b.date.localeCompare(a.date),
+      ),
     );
-    setVehicleExpenses(nextExpenses);
-    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
   };
 
   const handleUpdateVehicleExpense = async (id: string, draft: VehicleExpenseDraftInput) => {
     const res = await updateVehicleExpenseApi(token, id, draft);
-    const nextExpenses = vehicleExpenses
-      .map((ve) => (ve.id === id ? res.expense : ve))
-      .sort((a, b) => b.date.localeCompare(a.date));
-    setVehicleExpenses(nextExpenses);
-    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
+    setVehicleExpenses((prev) =>
+      prev
+        .map((ve) => (ve.id === id ? res.expense : ve))
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    );
   };
 
   const handleToggleVehicleExpensePaid = async (id: string, isPaid: boolean) => {
     const res = await toggleVehicleExpensePaidApi(token, id, isPaid);
-    const nextExpenses = vehicleExpenses.map((ve) => (ve.id === id ? res.expense : ve));
-    setVehicleExpenses(nextExpenses);
-    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
+    setVehicleExpenses((prev) => prev.map((ve) => (ve.id === id ? res.expense : ve)));
   };
 
   const handlePayVehicleExpenseInstallment = async (
@@ -743,16 +662,12 @@ export default function App() {
     options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
   ) => {
     const res = await payVehicleExpenseInstallmentApi(token, id, options);
-    const nextExpenses = vehicleExpenses.map((ve) => (ve.id === id ? res.expense : ve));
-    setVehicleExpenses(nextExpenses);
-    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses });
+    setVehicleExpenses((prev) => prev.map((ve) => (ve.id === id ? res.expense : ve)));
   };
 
   const handleDeleteVehicleExpense = async (id: string) => {
     await deleteVehicleExpenseApi(token, id);
-    const nextExpenses = vehicleExpenses.filter((ve) => ve.id !== id);
-    setVehicleExpenses(nextExpenses);
-    updateMirrorAfterMutation({ vehicleExpenses: nextExpenses }, true);
+    setVehicleExpenses((prev) => prev.filter((ve) => ve.id !== id));
   };
 
   // Backup Handlers
@@ -824,8 +739,8 @@ export default function App() {
   const handleChangeOwnPassword = async (e: FormEvent) => {
     e.preventDefault();
     setOwnPwError(null);
-    if (ownNewPw.length < 4) {
-      setOwnPwError('A nova palavra-passe deve ter pelo menos 4 caracteres.');
+    if (ownNewPw.length < 6) {
+      setOwnPwError('A nova palavra-passe deve ter pelo menos 6 caracteres.');
       return;
     }
     setOwnPwSaving(true);
@@ -1735,7 +1650,7 @@ export default function App() {
                   required
                   value={ownNewPw}
                   onChange={(e) => setOwnNewPw(e.target.value)}
-                  placeholder="Mínimo 4 caracteres"
+                  placeholder="Mínimo 6 caracteres"
                   className="w-full px-3.5 py-2 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                 />
               </div>
