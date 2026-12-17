@@ -1,13 +1,24 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getApps, initializeApp } from 'firebase/app';
+import { getAuth, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const firebaseApp = initializeApp(firebaseConfig);
 export const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(firebaseApp);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+
+/**
+ * Secondary Auth instance used solely by Admins to create new accounts
+ * without signing out their own active session.
+ */
+export function getSecondaryAuth(): Auth {
+  const existing = getApps().find((app) => app.name === 'AdminProvisioner');
+  const secondaryApp = existing ?? initializeApp(firebaseConfig, 'AdminProvisioner');
+  return getAuth(secondaryApp);
+}
 
 export enum OperationType {
   CREATE = 'create',

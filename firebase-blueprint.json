@@ -1,5 +1,51 @@
 {
   "entities": {
+    "AppMeta": {
+      "title": "AppMeta",
+      "description": "Estado publico minimo de configuracao inicial e identidade visual para o ecra de acesso (sem dados pessoais).",
+      "type": "object",
+      "properties": {
+        "initialized": {
+          "type": "boolean",
+          "description": "Indica se o administrador inicial ja foi criado."
+        },
+        "appName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Nome do aplicativo."
+        },
+        "appSubtitle": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140,
+          "description": "Subtitulo exibido na tela de login."
+        },
+        "environmentTheme": {
+          "type": "string",
+          "enum": ["classic", "executive"],
+          "description": "Ambiente visual padrao."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de inicializacao no servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da ultima atualizacao no servidor."
+        }
+      },
+      "required": [
+        "initialized",
+        "appName",
+        "appSubtitle",
+        "environmentTheme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AppConfig": {
       "title": "AppConfig",
       "description": "Configuracoes globais do aplicativo geridas exclusivamente por administradores.",
@@ -16,6 +62,11 @@
           "minLength": 0,
           "maxLength": 140,
           "description": "Subtitulo exibido na tela de login."
+        },
+        "environmentTheme": {
+          "type": "string",
+          "enum": ["classic", "executive"],
+          "description": "Tema padrao do ambiente."
         },
         "defaultCurrency": {
           "type": "string",
@@ -34,10 +85,6 @@
         "defaultMonthlyBudget": {
           "type": "number",
           "description": "Orcamento mensal inicial sugerido."
-        },
-        "allowSelfRegistration": {
-          "type": "boolean",
-          "description": "Se verdadeiro, qualquer conta Google pode entrar; se falso, apenas contas adicionadas pelo administrador."
         },
         "allowSampleDataButton": {
           "type": "boolean",
@@ -69,76 +116,15 @@
       "required": [
         "appName",
         "appSubtitle",
+        "environmentTheme",
         "defaultCurrency",
         "defaultAlertDays",
         "defaultPayoffStrategy",
         "defaultMonthlyBudget",
-        "allowSelfRegistration",
         "allowSampleDataButton",
         "enabledCategories",
         "maintenanceNotice",
         "updatedBy",
-        "updatedAt"
-      ]
-    },
-    "ManagedAccount": {
-      "title": "ManagedAccount",
-      "description": "Diretorio de utilizadores e administradores gerido pelo administrador (indexado por slug do email).",
-      "type": "object",
-      "properties": {
-        "email": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 120,
-          "description": "Email normalizado em minusculas do utilizador."
-        },
-        "displayName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80,
-          "description": "Nome de apresentacao do utilizador."
-        },
-        "role": {
-          "type": "string",
-          "enum": ["user", "admin"],
-          "description": "Nivel de acesso atribuido pelo administrador."
-        },
-        "isActive": {
-          "type": "boolean",
-          "description": "Indica se a conta pode aceder ao aplicativo."
-        },
-        "uid": {
-          "type": "string",
-          "minLength": 0,
-          "maxLength": 128,
-          "description": "UID vinculado apos o primeiro login."
-        },
-        "createdBy": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "UID do administrador ou utilizador que registou o registo."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Timestamp de criacao no servidor."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Timestamp de atualizacao no servidor."
-        }
-      },
-      "required": [
-        "email",
-        "displayName",
-        "role",
-        "isActive",
-        "uid",
-        "createdBy",
-        "createdAt",
         "updatedAt"
       ]
     },
@@ -169,9 +155,9 @@
       },
       "required": ["uid", "grantedBy", "createdAt"]
     },
-    "UserPlanSettings": {
-      "title": "UserPlanSettings",
-      "description": "Configuracoes financeiras, papel e preferencias do plano de pagamentos de cada utilizador.",
+    "AccountProfile": {
+      "title": "AccountProfile",
+      "description": "Perfil da conta do utilizador, papel RBAC e preferencias do plano de pagamentos.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -180,6 +166,26 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "UID do utilizador proprietario."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_.\\-]+$",
+          "description": "Nome de utilizador de login."
+        },
+        "usernameLower": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9_.\\-]+$",
+          "description": "Nome de utilizador normalizado em minusculas."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Nome de apresentacao."
         },
         "role": {
           "type": "string",
@@ -221,6 +227,9 @@
       },
       "required": [
         "ownerId",
+        "username",
+        "usernameLower",
+        "displayName",
         "role",
         "isActive",
         "monthlyBudget",
@@ -233,7 +242,7 @@
     },
     "Obligation": {
       "title": "Obligation",
-      "description": "Compromisso financeiro parcelado, divida de cartao ou mensalidade recorrente (ginasio, telecomunicacoes e outros).",
+      "description": "Compromisso financeiro parcelado, divida de cartao ou mensalidade recorrente.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -263,15 +272,15 @@
         "kind": {
           "type": "string",
           "enum": ["installment", "card_debt", "recurring"],
-          "description": "Modalidade: prestacao parcelada, divida de cartao ou mensalidade recorrente."
+          "description": "Modalidade do compromisso."
         },
         "installmentAmount": {
           "type": "number",
-          "description": "Valor da parcela mensal ou prestacao minima."
+          "description": "Valor da parcela mensal."
         },
         "totalAmount": {
           "type": "number",
-          "description": "Valor total original do financiamento ou fatura."
+          "description": "Valor total original."
         },
         "remainingAmount": {
           "type": "number",
@@ -279,37 +288,37 @@
         },
         "totalInstallments": {
           "type": "number",
-          "description": "Numero total de prestacoes (0 para recorrente ou rotativo)."
+          "description": "Numero total de prestacoes."
         },
         "paidInstallments": {
           "type": "number",
-          "description": "Numero de prestacoes ja liquidadas."
+          "description": "Numero de prestacoes pagas."
         },
         "interestRateMonthly": {
           "type": "number",
-          "description": "Taxa de juro mensal estimada (%)."
+          "description": "Taxa de juro mensal (%)."
         },
         "nextDueDate": {
           "type": "string",
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Data do proximo vencimento no formato YYYY-MM-DD."
+          "description": "Data do proximo vencimento (YYYY-MM-DD)."
         },
         "alertDaysBefore": {
           "type": "number",
-          "description": "Dias antes do vencimento para disparar alerta."
+          "description": "Dias de antecedencia para alerta."
         },
         "status": {
           "type": "string",
           "enum": ["active", "paid_off", "paused"],
-          "description": "Estado atual da obrigacao."
+          "description": "Estado da obrigacao."
         },
         "notes": {
           "type": "string",
           "minLength": 0,
           "maxLength": 300,
-          "description": "Observacoes adicionais."
+          "description": "Observacoes."
         },
         "createdAt": {
           "type": "string",
@@ -381,17 +390,17 @@
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Data efetiva do pagamento (YYYY-MM-DD)."
+          "description": "Data do pagamento (YYYY-MM-DD)."
         },
         "installmentNumber": {
           "type": "number",
-          "description": "Numero da prestacao paga ou 0 para amortizacao avulsa."
+          "description": "Numero da prestacao paga."
         },
         "note": {
           "type": "string",
           "minLength": 0,
           "maxLength": 200,
-          "description": "Nota ou referencia do pagamento."
+          "description": "Nota ou referencia."
         },
         "createdAt": {
           "type": "string",
@@ -413,7 +422,7 @@
     },
     "Vehicle": {
       "title": "Vehicle",
-      "description": "Veiculo registado pelo utilizador para gestao de despesas, IUC, inspecao, seguro e prestacoes.",
+      "description": "Veiculo registado pelo utilizador.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -433,17 +442,17 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 20,
-          "description": "Matricula do veiculo."
+          "description": "Matricula."
         },
         "year": {
           "type": "number",
-          "description": "Ano do veiculo (0 se nao especificado)."
+          "description": "Ano do veiculo."
         },
         "notes": {
           "type": "string",
           "minLength": 0,
           "maxLength": 300,
-          "description": "Observacoes sobre o veiculo."
+          "description": "Observacoes."
         },
         "createdAt": {
           "type": "string",
@@ -468,7 +477,7 @@
     },
     "VehicleExpense": {
       "title": "VehicleExpense",
-      "description": "Despesa ou financiamento de veiculo (IUC, inspecao, seguro, prestacoes com entrada e abatimento, oficina, combustivel, portagens).",
+      "description": "Despesa ou financiamento de veiculo.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -488,62 +497,62 @@
         "category": {
           "type": "string",
           "enum": ["iuc", "inspection", "insurance", "installment", "workshop", "fuel", "tolls", "other"],
-          "description": "Categoria da despesa do veiculo."
+          "description": "Categoria da despesa."
         },
         "title": {
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "description": "Descricao da despesa ou financiamento."
+          "description": "Descricao da despesa."
         },
         "provider": {
           "type": "string",
           "minLength": 0,
           "maxLength": 80,
-          "description": "Seguradora, oficina, financeira ou posto."
+          "description": "Entidade ou prestador."
         },
         "amount": {
           "type": "number",
-          "description": "Valor da despesa ou da prestacao mensal."
+          "description": "Valor da despesa ou prestacao."
         },
         "date": {
           "type": "string",
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-          "description": "Data do gasto ou inicio do financiamento (YYYY-MM-DD)."
+          "description": "Data do gasto (YYYY-MM-DD)."
         },
         "dueDate": {
           "type": "string",
           "minLength": 0,
           "maxLength": 10,
-          "description": "Data do proximo vencimento ou renovacao (YYYY-MM-DD ou vazio)."
+          "description": "Data de vencimento (YYYY-MM-DD ou vazio)."
         },
         "isPaid": {
           "type": "boolean",
-          "description": "Indica se o gasto ou financiamento esta liquidado."
+          "description": "Estado de liquidacao."
         },
         "odometerKm": {
           "type": "number",
-          "description": "Quilometragem registada."
+          "description": "Quilometragem."
         },
         "downPayment": {
           "type": "number",
-          "description": "Valor de entrada inicial para prestacoes de compra."
+          "description": "Entrada inicial."
         },
         "totalInstallments": {
           "type": "number",
-          "description": "Numero total de prestacoes contratadas."
+          "description": "Total de prestacoes."
         },
         "paidInstallments": {
           "type": "number",
-          "description": "Numero de prestacoes ja abatidas."
+          "description": "Prestacoes pagas."
         },
         "notes": {
           "type": "string",
           "minLength": 0,
           "maxLength": 300,
-          "description": "Notas adicionais."
+          "description": "Notas."
         },
         "createdAt": {
           "type": "string",
@@ -577,37 +586,37 @@
     }
   },
   "firestore": {
-    "/appConfig/{configId}": {
+    "/appMeta/{metaId}": {
+      "schema": { "$ref": "#/entities/AppMeta" },
+      "description": "Documento setup publico sem PII para deteccao de configuracao inicial e branding."
+    },
+    "/appSettings/{configId}": {
       "schema": { "$ref": "#/entities/AppConfig" },
       "description": "Configuracao global do aplicativo (documento global) controlada por administradores."
     },
-    "/managedUsers/{accountId}": {
-      "schema": { "$ref": "#/entities/ManagedAccount" },
-      "description": "Diretorio de utilizadores e administradores adicionados ou registados, protegido por RBAC e isolamento de PII."
-    },
-    "/admins/{userId}": {
+    "/appAdmins/{userId}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
-      "description": "Marcadores de administradores ativos para verificacao rapida em regras."
+      "description": "Marcadores de administradores ativos por UID."
     },
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserPlanSettings" },
-      "description": "Preferencias, papel e orcamento do plano de pagamentos do utilizador."
+    "/accounts/{userId}": {
+      "schema": { "$ref": "#/entities/AccountProfile" },
+      "description": "Perfil da conta e preferencias financeiras do utilizador."
     },
-    "/users/{userId}/obligations/{obligationId}": {
+    "/accounts/{userId}/obligations/{obligationId}": {
       "schema": { "$ref": "#/entities/Obligation" },
-      "description": "Subcolecao privada de prestacoes, dividas de cartoes, ginasio, telecomunicacoes e outros."
+      "description": "Subcolecao privada sincronizada em tempo real de obrigacoes financeiras."
     },
-    "/users/{userId}/payments/{paymentId}": {
+    "/accounts/{userId}/payments/{paymentId}": {
       "schema": { "$ref": "#/entities/PaymentRecord" },
-      "description": "Subcolecao privada de historico de pagamentos efetuados."
+      "description": "Subcolecao privada sincronizada em tempo real de pagamentos."
     },
-    "/users/{userId}/vehicles/{vehicleId}": {
+    "/accounts/{userId}/vehicles/{vehicleId}": {
       "schema": { "$ref": "#/entities/Vehicle" },
-      "description": "Subcolecao privada de veiculos do utilizador."
+      "description": "Subcolecao privada sincronizada em tempo real de veiculos."
     },
-    "/users/{userId}/vehicleExpenses/{expenseId}": {
+    "/accounts/{userId}/vehicleExpenses/{expenseId}": {
       "schema": { "$ref": "#/entities/VehicleExpense" },
-      "description": "Subcolecao privada de gastos e prestacoes de veiculos."
+      "description": "Subcolecao privada sincronizada em tempo real de despesas de veiculos."
     }
   }
 }

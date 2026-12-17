@@ -41,9 +41,7 @@ interface AdminPanelViewProps {
   onUpdateUser: (
     userId: string,
     payload: {
-      username?: string;
       displayName?: string;
-      password?: string;
       role?: UserRole;
       isActive?: boolean;
     },
@@ -51,7 +49,6 @@ interface AdminPanelViewProps {
   onDeleteUser: (userId: string) => Promise<void>;
   onUpdateAdminCredentials: (payload: {
     currentPassword: string;
-    newUsername: string;
     newPassword?: string;
     displayName?: string;
   }) => Promise<void>;
@@ -83,12 +80,7 @@ export function AdminPanelView({
   const [userSuccess, setUserSuccess] = useState<string | null>(null);
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
 
-  // Reset password for a specific user
-  const [resetTarget, setResetTarget] = useState<AuthUser | null>(null);
-  const [resetPasswordValue, setResetPasswordValue] = useState('');
-
   // Admin self-credentials redefine state
-  const [adminUsername, setAdminUsername] = useState(currentUser.username);
   const [adminDisplayName, setAdminDisplayName] = useState(currentUser.displayName);
   const [adminCurrentPassword, setAdminCurrentPassword] = useState('');
   const [adminNewPassword, setAdminNewPassword] = useState('');
@@ -122,9 +114,8 @@ export function AdminPanelView({
   const [configSaved, setConfigSaved] = useState(false);
 
   useEffect(() => {
-    setAdminUsername(currentUser.username);
     setAdminDisplayName(currentUser.displayName);
-  }, [currentUser.username, currentUser.displayName]);
+  }, [currentUser.displayName]);
 
   useEffect(() => {
     setAppName(appConfig.appName);
@@ -149,8 +140,8 @@ export function AdminPanelView({
       setUserError('O nome de utilizador deve ter 2 a 40 caracteres (letras, números, _ . -).');
       return;
     }
-    if (newPassword.length < 4) {
-      setUserError('A palavra-passe inicial deve ter pelo menos 4 caracteres.');
+    if (newPassword.length < 6) {
+      setUserError('A palavra-passe inicial deve ter pelo menos 6 caracteres.');
       return;
     }
 
@@ -205,28 +196,6 @@ export function AdminPanelView({
     }
   };
 
-  const handleResetUserPassword = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!resetTarget) return;
-    setUserError(null);
-    if (resetPasswordValue.length < 4) {
-      setUserError('A nova palavra-passe deve ter pelo menos 4 caracteres.');
-      return;
-    }
-    setBusyAccountId(resetTarget.id);
-    try {
-      await onUpdateUser(resetTarget.id, { password: resetPasswordValue });
-      setUserSuccess(`Palavra-passe de "${resetTarget.username}" redefinida.`);
-      setResetTarget(null);
-      setResetPasswordValue('');
-      setTimeout(() => setUserSuccess(null), 3500);
-    } catch (error) {
-      setUserError(error instanceof Error ? error.message : 'Erro ao redefinir palavra-passe.');
-    } finally {
-      setBusyAccountId(null);
-    }
-  };
-
   const handleRemoveAccount = async (account: AuthUser) => {
     setUserError(null);
     setBusyAccountId(account.id);
@@ -248,12 +217,8 @@ export function AdminPanelView({
       setCredError('Introduza a palavra-passe atual para confirmar a alteração.');
       return;
     }
-    if (!/^[a-zA-Z0-9_.-]{2,40}$/.test(adminUsername.trim())) {
-      setCredError('O nome de utilizador deve ter 2 a 40 caracteres (letras, números, _ . -).');
-      return;
-    }
-    if (adminNewPassword && adminNewPassword.length < 4) {
-      setCredError('A nova palavra-passe deve ter pelo menos 4 caracteres.');
+    if (adminNewPassword && adminNewPassword.length < 6) {
+      setCredError('A nova palavra-passe deve ter pelo menos 6 caracteres.');
       return;
     }
     if (adminNewPassword !== adminConfirmPassword) {
@@ -265,9 +230,8 @@ export function AdminPanelView({
     try {
       await onUpdateAdminCredentials({
         currentPassword: adminCurrentPassword,
-        newUsername: adminUsername.trim(),
         newPassword: adminNewPassword || undefined,
-        displayName: adminDisplayName.trim() || adminUsername.trim(),
+        displayName: adminDisplayName.trim() || currentUser.username,
       });
       setAdminCurrentPassword('');
       setAdminNewPassword('');
@@ -473,7 +437,7 @@ export function AdminPanelView({
                   required
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Mín. 4 caracteres"
+                  placeholder="Mín. 6 caracteres"
                   className={inputBaseClass}
                 />
               </div>
@@ -513,47 +477,6 @@ export function AdminPanelView({
             </div>
           </form>
 
-          {/* Reset Password Inline Box */}
-          {resetTarget && (
-            <form
-              onSubmit={handleResetUserPassword}
-              className="bg-white dark:bg-[#111827] border border-teal-700 dark:border-teal-500 rounded-xl p-5 flex flex-wrap items-end justify-between gap-4"
-            >
-              <div className="flex-1 min-w-[220px]">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Nova palavra-passe para {resetTarget.displayName} ({resetTarget.username})
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={resetPasswordValue}
-                  onChange={(e) => setResetPasswordValue(e.target.value)}
-                  placeholder="Introduza a nova palavra-passe"
-                  className={inputBaseClass}
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setResetTarget(null);
-                    setResetPasswordValue('');
-                  }}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={busyAccountId === resetTarget.id}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg cursor-pointer"
-                >
-                  Guardar Nova Senha
-                </button>
-              </div>
-            </form>
-          )}
-
           {/* Accounts Directory Table */}
           <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
@@ -561,7 +484,8 @@ export function AdminPanelView({
                 Contas Criadas no Aplicativo
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Utilize o nome de utilizador e a palavra-passe na tela de login para entrar com qualquer conta abaixo
+                Utilize o mesmo login e palavra-passe em qualquer dispositivo para sincronizar os
+                dados em tempo real. Cada utilizador pode alterar a sua senha após entrar.
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -621,17 +545,6 @@ export function AdminPanelView({
                         </td>
                         <td className="py-3.5 px-5 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => {
-                                setResetTarget(account);
-                                setResetPasswordValue('');
-                              }}
-                              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                            >
-                              Redefinir Senha
-                            </button>
                             {!isSelf && (
                               <>
                                 <button
@@ -707,15 +620,14 @@ export function AdminPanelView({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Nome de Utilizador (Login) *
+                Nome de Utilizador (Login)
               </label>
               <input
                 type="text"
-                required
-                maxLength={BLUEPRINT_LIMITS.USERNAME_MAX}
-                value={adminUsername}
-                onChange={(e) => setAdminUsername(e.target.value)}
-                className={inputBaseClass}
+                readOnly
+                disabled
+                value={currentUser.username}
+                className={`${inputBaseClass} opacity-70 cursor-not-allowed`}
               />
             </div>
 

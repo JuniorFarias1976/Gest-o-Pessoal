@@ -1,4 +1,4 @@
-import { BarChart3, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { BarChart3, ExternalLink, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import managementHeroImage from '../assets/images/personal_finance_management_hero_1797421601212.jpg';
 import {
@@ -6,6 +6,7 @@ import {
   loginWithCredentials,
   type AuthSessionResponse,
 } from '../lib/apiClient';
+import { FIREBASE_PROJECT_ID } from '../lib/firebase';
 import { OfflineIndicator } from './OfflineIndicator';
 
 interface LoginScreenProps {
@@ -57,12 +58,12 @@ export function LoginScreen({
     e.preventDefault();
     setErrorMsg(null);
     const cleanUsername = setupUsername.trim();
-    if (cleanUsername.length < 3) {
-      setErrorMsg('O nome de utilizador deve ter pelo menos 3 caracteres.');
+    if (!/^[a-zA-Z0-9_.-]{2,40}$/.test(cleanUsername)) {
+      setErrorMsg('O nome de utilizador deve ter 2 a 40 caracteres (letras, números, _ . -).');
       return;
     }
-    if (setupPassword.length < 4) {
-      setErrorMsg('A palavra-passe deve ter pelo menos 4 caracteres.');
+    if (setupPassword.length < 6) {
+      setErrorMsg('A palavra-passe deve ter pelo menos 6 caracteres.');
       return;
     }
     if (setupPassword !== setupConfirmPassword) {
@@ -84,6 +85,11 @@ export function LoginScreen({
       setSubmitting(false);
     }
   };
+
+  const isAuthProviderDisabled = Boolean(
+    errorMsg && errorMsg.includes('AUTH_EMAIL_PASSWORD_DISABLED'),
+  );
+  const providersUrl = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/providers`;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0b101b] flex flex-col justify-between transition-colors">
@@ -152,9 +158,30 @@ export function LoginScreen({
                 {errorMsg && (
                   <div
                     role="alert"
-                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300"
+                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 space-y-2 leading-relaxed"
                   >
-                    {errorMsg}
+                    {isAuthProviderDisabled ? (
+                      <>
+                        <p className="font-semibold">
+                          Falta ativar o login por Palavra-passe no Firebase Console (1 único passo):
+                        </p>
+                        <p>
+                          Abra o projeto <strong>Sorteio2026</strong> ({FIREBASE_PROJECT_ID}), clique em{' '}
+                          <strong>E-mail/senha</strong> e ative o botão <strong>Ativar</strong>.
+                        </p>
+                        <a
+                          href={providersUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 font-semibold underline text-red-800 dark:text-red-200"
+                        >
+                          Abrir Authentication no Firebase Console
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </>
+                    ) : (
+                      <span>{errorMsg}</span>
+                    )}
                   </div>
                 )}
 
@@ -199,7 +226,7 @@ export function LoginScreen({
                       autoComplete="new-password"
                       value={setupPassword}
                       onChange={(e) => setSetupPassword(e.target.value)}
-                      placeholder="Mínimo 4 caracteres"
+                      placeholder="Mínimo 6 caracteres"
                       className="w-full px-3.5 py-2.5 pr-10 text-sm bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-700 dark:focus:border-teal-500"
                     />
                     <button
@@ -247,9 +274,30 @@ export function LoginScreen({
                 {errorMsg && (
                   <div
                     role="alert"
-                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300"
+                    className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs text-red-700 dark:text-red-300 space-y-2 leading-relaxed"
                   >
-                    {errorMsg}
+                    {isAuthProviderDisabled ? (
+                      <>
+                        <p className="font-semibold">
+                          Falta ativar o login por Palavra-passe no Firebase Console (1 único passo):
+                        </p>
+                        <p>
+                          Abra o projeto <strong>Sorteio2026</strong> ({FIREBASE_PROJECT_ID}), clique em{' '}
+                          <strong>E-mail/senha</strong> e ative o botão <strong>Ativar</strong>.
+                        </p>
+                        <a
+                          href={providersUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 font-semibold underline text-red-800 dark:text-red-200"
+                        >
+                          Abrir Authentication no Firebase Console
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </>
+                    ) : (
+                      <span>{errorMsg}</span>
+                    )}
                   </div>
                 )}
 

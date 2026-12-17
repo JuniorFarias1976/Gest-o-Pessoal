@@ -22,30 +22,29 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
-    }
-
-    function callerEmailLower() {
-      return request.auth.token.email is string ? request.auth.token.email.lower() : '';
-    }
-
-    function callerEmailId() {
-      return callerEmailLower().replace('[^a-z0-9]', '_');
-    }
-
-    function isBootstrappedAdmin() {
-      return isSignedIn() && callerEmailLower() == 'joseramaojr@gmail.com';
+      return request.auth != null;
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isSignedIn() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/appAdmins/$(request.auth.uid));
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isActiveOwner(userId) {
+      return isOwner(userId) &&
+        exists(/databases/$(database)/documents/accounts/$(userId)) &&
+        get(/databases/$(database)/documents/accounts/$(userId)).data.isActive == true;
+    }
+
+    function isInitialBootstrap() {
+      return isSignedIn() &&
+        !exists(/databases/$(database)/documents/appMeta/setup) &&
+        existsAfter(/databases/$(database)/documents/appMeta/setup) &&
+        existsAfter(/databases/$(database)/documents/appAdmins/$(request.auth.uid));
     }
 
     function isValidDateString(val) {
@@ -54,6 +53,10 @@ service cloud.firestore {
 
     function isValidOptionalDateString(val) {
       return val is string && (val == '' || isValidDateString(val));
+    }
+
+    function isValidUsername(val) {
+      return val is string && val.size() >= 2 && val.size() <= 40 && val.matches('^[a-zA-Z0-9_.\\-]+$');
     }
 
     function isValidCategory(cat) {
@@ -80,59 +83,48 @@ service cloud.firestore {
       return curr in ['EUR', 'BRL', 'USD'];
     }
 
+    function isValidTheme(theme) {
+      return theme in ['classic', 'executive'];
+    }
+
     function isValidRole(role) {
       return role in ['user', 'admin'];
     }
 
-    function hasManagedInvite() {
-      return isSignedIn() &&
-        callerEmailId().size() >= 1 &&
-        exists(/databases/$(database)/documents/managedUsers/$(callerEmailId()));
-    }
-
-    function managedInviteData() {
-      return get(/databases/$(database)/documents/managedUsers/$(callerEmailId())).data;
-    }
-
-    function isSelfRegistrationAllowed() {
-      return !exists(/databases/$(database)/documents/appConfig/global) ||
-        get(/databases/$(database)/documents/appConfig/global).data.allowSelfRegistration == true;
-    }
-
-    function isAccountAllowedToEnter() {
-      return isAdmin() || (
-        hasManagedInvite()
-          ? managedInviteData().isActive == true
-          : isSelfRegistrationAllowed()
-      );
-    }
-
-    function expectedRoleForCaller() {
-      return isBootstrappedAdmin()
-        ? 'admin'
-        : (hasManagedInvite() && managedInviteData().role == 'admin' ? 'admin' : 'user');
-    }
-
     // --- Validation Blueprints ---
+    function isValidAppMeta(data) {
+      return data.keys().hasAll([
+        'initialized', 'appName', 'appSubtitle', 'environmentTheme', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'initialized', 'appName', 'appSubtitle', 'environmentTheme', 'createdAt', 'updatedAt'
+      ]) &&
+      data.initialized == true &&
+      data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60 &&
+      data.appSubtitle is string && data.appSubtitle.size() <= 140 &&
+      isValidTheme(data.environmentTheme) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidAppConfig(data) {
       return data.keys().hasAll([
-        'appName', 'appSubtitle', 'defaultCurrency', 'defaultAlertDays',
-        'defaultPayoffStrategy', 'defaultMonthlyBudget', 'allowSelfRegistration',
+        'appName', 'appSubtitle', 'environmentTheme', 'defaultCurrency',
+        'defaultAlertDays', 'defaultPayoffStrategy', 'defaultMonthlyBudget',
         'allowSampleDataButton', 'enabledCategories', 'maintenanceNotice',
         'updatedBy', 'updatedAt'
       ]) && data.keys().hasOnly([
-        'appName', 'appSubtitle', 'defaultCurrency', 'defaultAlertDays',
-        'defaultPayoffStrategy', 'defaultMonthlyBudget', 'allowSelfRegistration',
+        'appName', 'appSubtitle', 'environmentTheme', 'defaultCurrency',
+        'defaultAlertDays', 'defaultPayoffStrategy', 'defaultMonthlyBudget',
         'allowSampleDataButton', 'enabledCategories', 'maintenanceNotice',
         'updatedBy', 'updatedAt'
       ]) &&
       data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60 &&
       data.appSubtitle is string && data.appSubtitle.size() <= 140 &&
+      isValidTheme(data.environmentTheme) &&
       isValidCurrency(data.defaultCurrency) &&
       data.defaultAlertDays is number && data.defaultAlertDays >= 0 && data.defaultAlertDays <= 60 &&
       isValidStrategy(data.defaultPayoffStrategy) &&
       data.defaultMonthlyBudget is number && data.defaultMonthlyBudget >= 0 && data.defaultMonthlyBudget <= 10000000 &&
-      data.allowSelfRegistration is bool &&
       data.allowSampleDataButton is bool &&
       data.enabledCategories is list &&
       data.enabledCategories.size() >= 1 &&
@@ -144,24 +136,6 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
-    function isValidManagedAccount(data) {
-      return data.keys().hasAll([
-        'email', 'displayName', 'role', 'isActive', 'uid',
-        'createdBy', 'createdAt', 'updatedAt'
-      ]) && data.keys().hasOnly([
-        'email', 'displayName', 'role', 'isActive', 'uid',
-        'createdBy', 'createdAt', 'updatedAt'
-      ]) &&
-      data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
-      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
-      isValidRole(data.role) &&
-      data.isActive is bool &&
-      data.uid is string && data.uid.size() <= 128 &&
-      data.createdBy is string && isValidId(data.createdBy) &&
-      data.createdAt is timestamp &&
-      data.updatedAt is timestamp;
-    }
-
     function isValidAdminMarker(data, targetUserId) {
       return data.keys().hasAll(['uid', 'grantedBy', 'createdAt']) &&
         data.keys().hasOnly(['uid', 'grantedBy', 'createdAt']) &&
@@ -170,16 +144,22 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    function isValidUserPlanSettings(data, userId) {
+    function isValidAccountProfile(data, userId) {
       return data.keys().hasAll([
-        'ownerId', 'role', 'isActive', 'monthlyBudget', 'payoffStrategy',
+        'ownerId', 'username', 'usernameLower', 'displayName',
+        'role', 'isActive', 'monthlyBudget', 'payoffStrategy',
         'defaultAlertDays', 'currency', 'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
-        'ownerId', 'role', 'isActive', 'monthlyBudget', 'payoffStrategy',
+        'ownerId', 'username', 'usernameLower', 'displayName',
+        'role', 'isActive', 'monthlyBudget', 'payoffStrategy',
         'defaultAlertDays', 'currency', 'createdAt', 'updatedAt'
       ]) &&
       data.ownerId is string &&
       data.ownerId == userId &&
+      isValidUsername(data.username) &&
+      isValidUsername(data.usernameLower) &&
+      data.usernameLower == data.username.lower() &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
       isValidRole(data.role) &&
       data.isActive is bool &&
       data.monthlyBudget is number &&
@@ -343,143 +323,107 @@ service cloud.firestore {
     }
 
     // --- Collection Rules ---
-    match /appConfig/{configId} {
-      allow get: if isValidId(configId) && configId == 'global' && isSignedIn();
+    match /appMeta/{metaId} {
+      allow get: if isValidId(metaId) && metaId == 'setup';
       allow list: if false;
-      allow create: if isValidId(configId) && configId == 'global' && isAdmin() &&
-        isValidAppConfig(incoming()) &&
-        incoming().updatedAt == request.time;
-      allow update: if isValidId(configId) && configId == 'global' && isAdmin() &&
-        isValidAppConfig(incoming()) &&
-        incoming().updatedAt == request.time;
+      allow create: if isValidId(metaId) && metaId == 'setup' &&
+        isSignedIn() &&
+        !exists(/databases/$(database)/documents/appMeta/setup) &&
+        isValidAppMeta(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/appAdmins/$(request.auth.uid));
+      allow update: if isValidId(metaId) && metaId == 'setup' &&
+        isAdmin() &&
+        isValidAppMeta(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'appName', 'appSubtitle', 'environmentTheme', 'updatedAt'
+        ]);
       allow delete: if false;
     }
 
-    match /managedUsers/{accountId} {
-      allow get: if isValidId(accountId) && (
-        isAdmin() ||
-        (isSignedIn() && accountId == callerEmailId())
-      );
-      allow list: if isAdmin();
-      allow create: if isValidId(accountId) &&
-        isValidManagedAccount(incoming()) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time && (
-          (isAdmin() && incoming().createdBy == request.auth.uid) ||
-          (
-            isSignedIn() &&
-            accountId == callerEmailId() &&
-            incoming().email == callerEmailLower() &&
-            incoming().uid == request.auth.uid &&
-            incoming().createdBy == request.auth.uid &&
-            incoming().role == expectedRoleForCaller() &&
-            incoming().isActive == true &&
-            isSelfRegistrationAllowed()
-          )
-        );
-      allow update: if isValidId(accountId) &&
-        isValidManagedAccount(incoming()) &&
-        incoming().email == existing().email &&
-        incoming().createdBy == existing().createdBy &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time && (
-          (
-            isAdmin() &&
-            (existing().email != 'joseramaojr@gmail.com' || (incoming().role == 'admin' && incoming().isActive == true)) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'role', 'isActive', 'uid', 'updatedAt'
-            ])
-          ) ||
-          (
-            isSignedIn() &&
-            accountId == callerEmailId() &&
-            existing().isActive == true &&
-            incoming().role == existing().role &&
-            incoming().isActive == existing().isActive &&
-            incoming().uid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'uid', 'displayName', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isValidId(accountId) && isAdmin() &&
-        existing().email != 'joseramaojr@gmail.com';
+    match /appSettings/{configId} {
+      allow get: if isValidId(configId) && configId == 'global' && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(configId) && configId == 'global' &&
+        isSignedIn() &&
+        isValidAppConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || isInitialBootstrap());
+      allow update: if isValidId(configId) && configId == 'global' &&
+        isAdmin() &&
+        isValidAppConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'appName', 'appSubtitle', 'environmentTheme', 'defaultCurrency',
+          'defaultAlertDays', 'defaultPayoffStrategy', 'defaultMonthlyBudget',
+          'allowSampleDataButton', 'enabledCategories', 'maintenanceNotice',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
 
-    match /admins/{userId} {
+    match /appAdmins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
       allow create: if isValidId(userId) &&
         isValidAdminMarker(incoming(), userId) &&
         incoming().createdAt == request.time && (
           (isAdmin() && incoming().grantedBy == request.auth.uid) ||
-          (
-            isOwner(userId) &&
-            expectedRoleForCaller() == 'admin' &&
-            incoming().grantedBy == request.auth.uid
-          )
+          (isOwner(userId) && isInitialBootstrap() && incoming().grantedBy == request.auth.uid)
         );
       allow update: if false;
       allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
     }
 
-    match /users/{userId} {
+    match /accounts/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isValidId(userId) && isOwner(userId) &&
-        isAccountAllowedToEnter() &&
-        isValidUserPlanSettings(incoming(), userId) &&
-        incoming().ownerId == request.auth.uid &&
-        incoming().role == expectedRoleForCaller() &&
-        incoming().isActive == true &&
+      allow create: if isValidId(userId) &&
+        isValidAccountProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwner(userId) && isInitialBootstrap() && incoming().role == 'admin' && incoming().isActive == true)
+        );
       allow update: if isValidId(userId) &&
-        isValidUserPlanSettings(incoming(), userId) &&
+        isValidAccountProfile(incoming(), userId) &&
         incoming().ownerId == existing().ownerId &&
+        incoming().username == existing().username &&
+        incoming().usernameLower == existing().usernameLower &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           (
             isAdmin() &&
+            (userId != request.auth.uid || (incoming().role == 'admin' && incoming().isActive == true)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'role', 'isActive', 'monthlyBudget', 'payoffStrategy',
-              'defaultAlertDays', 'currency', 'updatedAt'
+              'displayName', 'role', 'isActive', 'monthlyBudget',
+              'payoffStrategy', 'defaultAlertDays', 'currency', 'updatedAt'
             ])
           ) ||
           (
             isOwner(userId) &&
-            (
-              (
-                'role' in existing() &&
-                existing().isActive == true &&
-                incoming().role == existing().role &&
-                incoming().isActive == existing().isActive &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'monthlyBudget', 'payoffStrategy', 'defaultAlertDays', 'currency', 'updatedAt'
-                ])
-              ) ||
-              (
-                !('role' in existing()) &&
-                incoming().role == expectedRoleForCaller() &&
-                incoming().isActive == true &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'role', 'isActive', 'updatedAt'
-                ])
-              )
-            )
+            existing().isActive == true &&
+            incoming().role == existing().role &&
+            incoming().isActive == existing().isActive &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'monthlyBudget', 'payoffStrategy', 'defaultAlertDays', 'currency', 'updatedAt'
+            ])
           )
         );
-      allow delete: if false;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
 
       match /obligations/{obligationId} {
-        allow get: if isValidId(userId) && isValidId(obligationId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) &&
+        allow get: if isValidId(userId) && isValidId(obligationId) && isActiveOwner(userId);
+        allow list: if isValidId(userId) && isActiveOwner(userId) &&
           existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(obligationId) && isOwner(userId) &&
+        allow create: if isValidId(userId) && isValidId(obligationId) && isActiveOwner(userId) &&
           isValidObligation(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(obligationId) && isOwner(userId) &&
+        allow update: if isValidId(userId) && isValidId(obligationId) && isActiveOwner(userId) &&
           isValidObligation(incoming(), userId) &&
           existing().status != 'paid_off' &&
           incoming().ownerId == existing().ownerId &&
@@ -495,30 +439,30 @@ service cloud.firestore {
               'notes', 'updatedAt'
             ])
           );
-        allow delete: if isValidId(userId) && isValidId(obligationId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(obligationId) && isActiveOwner(userId);
       }
 
       match /payments/{paymentId} {
-        allow get: if isValidId(userId) && isValidId(paymentId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) &&
+        allow get: if isValidId(userId) && isValidId(paymentId) && isActiveOwner(userId);
+        allow list: if isValidId(userId) && isActiveOwner(userId) &&
           existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(paymentId) && isOwner(userId) &&
+        allow create: if isValidId(userId) && isValidId(paymentId) && isActiveOwner(userId) &&
           isValidPaymentRecord(incoming(), userId) &&
           incoming().createdAt == request.time &&
-          existsAfter(/databases/$(database)/documents/users/$(userId)/obligations/$(incoming().obligationId));
+          existsAfter(/databases/$(database)/documents/accounts/$(userId)/obligations/$(incoming().obligationId));
         allow update: if false;
-        allow delete: if isValidId(userId) && isValidId(paymentId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(paymentId) && isActiveOwner(userId);
       }
 
       match /vehicles/{vehicleId} {
-        allow get: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) &&
+        allow get: if isValidId(userId) && isValidId(vehicleId) && isActiveOwner(userId);
+        allow list: if isValidId(userId) && isActiveOwner(userId) &&
           existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId) &&
+        allow create: if isValidId(userId) && isValidId(vehicleId) && isActiveOwner(userId) &&
           isValidVehicle(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
-        allow update: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId) &&
+        allow update: if isValidId(userId) && isValidId(vehicleId) && isActiveOwner(userId) &&
           isValidVehicle(incoming(), userId) &&
           incoming().ownerId == existing().ownerId &&
           incoming().createdAt == existing().createdAt &&
@@ -526,24 +470,24 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'plate', 'year', 'notes', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(vehicleId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(vehicleId) && isActiveOwner(userId);
       }
 
       match /vehicleExpenses/{expenseId} {
-        allow get: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) &&
+        allow get: if isValidId(userId) && isValidId(expenseId) && isActiveOwner(userId);
+        allow list: if isValidId(userId) && isActiveOwner(userId) &&
           existing().ownerId == request.auth.uid;
-        allow create: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
+        allow create: if isValidId(userId) && isValidId(expenseId) && isActiveOwner(userId) &&
           isValidVehicleExpense(incoming(), userId) &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
-          existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId));
-        allow update: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
+          existsAfter(/databases/$(database)/documents/accounts/$(userId)/vehicles/$(incoming().vehicleId));
+        allow update: if isValidId(userId) && isValidId(expenseId) && isActiveOwner(userId) &&
           isValidVehicleExpense(incoming(), userId) &&
           incoming().ownerId == existing().ownerId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          existsAfter(/databases/$(database)/documents/users/$(userId)/vehicles/$(incoming().vehicleId)) && (
+          existsAfter(/databases/$(database)/documents/accounts/$(userId)/vehicles/$(incoming().vehicleId)) && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'paidInstallments', 'dueDate', 'isPaid', 'updatedAt'
             ]) ||
@@ -553,7 +497,7 @@ service cloud.firestore {
               'totalInstallments', 'paidInstallments', 'notes', 'updatedAt'
             ])
           );
-        allow delete: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(expenseId) && isActiveOwner(userId);
       }
     }
   }
