@@ -44,6 +44,7 @@ export function ObligationModal({
   );
   const [kind, setKind] = useState<ObligationKind>('installment');
   const [installmentAmount, setInstallmentAmount] = useState('100');
+  const [downPayment, setDownPayment] = useState('0');
   const [totalAmount, setTotalAmount] = useState('1200');
   const [remainingAmount, setRemainingAmount] = useState('1200');
   const [totalInstallments, setTotalInstallments] = useState('12');
@@ -64,6 +65,7 @@ export function ObligationModal({
       setCategory(editing.category);
       setKind(editing.kind);
       setInstallmentAmount(String(editing.installmentAmount));
+      setDownPayment(String(editing.downPayment ?? 0));
       setTotalAmount(String(editing.totalAmount));
       setRemainingAmount(String(editing.remainingAmount));
       setTotalInstallments(String(editing.totalInstallments));
@@ -79,6 +81,7 @@ export function ObligationModal({
       setCategory(enabledCategories[0] ?? 'cards');
       setKind('installment');
       setInstallmentAmount('120');
+      setDownPayment('0');
       setTotalAmount('1440');
       setRemainingAmount('1440');
       setTotalInstallments('12');
@@ -98,12 +101,14 @@ export function ObligationModal({
     setKind(newKind);
     if (!editing) {
       if (newKind === 'recurring') {
+        setDownPayment('0');
         setTotalInstallments('0');
         setPaidInstallments('0');
         setInterestRateMonthly('0');
         setTotalAmount(installmentAmount);
         setRemainingAmount(installmentAmount);
       } else if (newKind === 'card_debt') {
+        setDownPayment('0');
         setTotalInstallments('0');
         setInterestRateMonthly('1.8');
       } else {
@@ -112,16 +117,23 @@ export function ObligationModal({
     }
   };
 
-  const handleInstallmentOrCountChange = (newInstallment: string, newTotalCount: string, newPaidCount: string) => {
+  const handleInstallmentOrCountChange = (
+    newInstallment: string,
+    newDownPayment: string,
+    newTotalCount: string,
+    newPaidCount: string,
+  ) => {
     setInstallmentAmount(newInstallment);
+    setDownPayment(newDownPayment);
     setTotalInstallments(newTotalCount);
     setPaidInstallments(newPaidCount);
     if (!editing) {
       const instVal = parseFloat(newInstallment) || 0;
+      const downVal = Math.max(0, parseFloat(newDownPayment) || 0);
       const totCnt = parseInt(newTotalCount, 10) || 0;
       const paidCnt = parseInt(newPaidCount, 10) || 0;
       if (kind === 'installment' && totCnt > 0) {
-        const calcTotal = Number((instVal * totCnt).toFixed(2));
+        const calcTotal = Number((downVal + instVal * totCnt).toFixed(2));
         const calcRemaining = Number((Math.max(0, totCnt - paidCnt) * instVal).toFixed(2));
         setTotalAmount(String(calcTotal));
         setRemainingAmount(String(calcRemaining));
@@ -152,8 +164,13 @@ export function ObligationModal({
       return;
     }
 
+    const downAmt = kind === 'installment' ? Math.max(0, parseFloat(downPayment) || 0) : 0;
     const totAmt = kind === 'recurring' ? instAmt : Math.max(0, parseFloat(totalAmount) || 0);
     const remAmt = kind === 'recurring' ? instAmt : Math.max(0, parseFloat(remainingAmount) || 0);
+    if (kind === 'installment' && totAmt > 0 && downAmt > totAmt) {
+      setErrorMsg('O valor de entrada não pode ultrapassar o valor total inicial.');
+      return;
+    }
     const totInst =
       kind === 'installment'
         ? Math.max(1, parseInt(totalInstallments, 10) || 1)
@@ -172,6 +189,7 @@ export function ObligationModal({
         category,
         kind,
         installmentAmount: instAmt,
+        downPayment: downAmt,
         totalAmount: totAmt,
         remainingAmount: remAmt,
         totalInstallments: totInst,
@@ -316,7 +334,12 @@ export function ObligationModal({
                 required
                 value={installmentAmount}
                 onChange={(e) =>
-                  handleInstallmentOrCountChange(e.target.value, totalInstallments, paidInstallments)
+                  handleInstallmentOrCountChange(
+                    e.target.value,
+                    downPayment,
+                    totalInstallments,
+                    paidInstallments,
+                  )
                 }
                 className={inputMonoClass}
               />
@@ -356,7 +379,27 @@ export function ObligationModal({
           </div>
 
           {kind === 'installment' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Valor de Entrada ({currency})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={downPayment}
+                  onChange={(e) =>
+                    handleInstallmentOrCountChange(
+                      installmentAmount,
+                      e.target.value,
+                      totalInstallments,
+                      paidInstallments,
+                    )
+                  }
+                  className={inputMonoClass}
+                />
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Total de Prestações
@@ -367,7 +410,12 @@ export function ObligationModal({
                   max={BLUEPRINT_LIMITS.MAX_INSTALLMENTS}
                   value={totalInstallments}
                   onChange={(e) =>
-                    handleInstallmentOrCountChange(installmentAmount, e.target.value, paidInstallments)
+                    handleInstallmentOrCountChange(
+                      installmentAmount,
+                      downPayment,
+                      e.target.value,
+                      paidInstallments,
+                    )
                   }
                   className={inputMonoClass}
                 />
@@ -382,7 +430,12 @@ export function ObligationModal({
                   max={BLUEPRINT_LIMITS.MAX_INSTALLMENTS}
                   value={paidInstallments}
                   onChange={(e) =>
-                    handleInstallmentOrCountChange(installmentAmount, totalInstallments, e.target.value)
+                    handleInstallmentOrCountChange(
+                      installmentAmount,
+                      downPayment,
+                      totalInstallments,
+                      e.target.value,
+                    )
                   }
                   className={inputMonoClass}
                 />

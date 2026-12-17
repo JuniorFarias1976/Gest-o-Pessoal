@@ -214,6 +214,11 @@ export function PaymentModal({
                   <span className="font-mono font-medium text-slate-800 dark:text-slate-200 tabular-nums">
                     {formatCurrency(contractedDebt, currency)}
                   </span>
+                  {(obligation.downPayment ?? 0) > 0 && (
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300 block font-mono tabular-nums">
+                      Entrada inicial: {formatCurrency(obligation.downPayment, currency)}
+                    </span>
+                  )}
                   {alreadyAbated > 0 && (
                     <span className="text-[11px] text-emerald-700 dark:text-emerald-400 block font-mono tabular-nums">
                       Já abatido: {formatCurrency(alreadyAbated, currency)}

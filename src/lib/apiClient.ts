@@ -127,6 +127,7 @@ export interface ObligationDraftInput {
   category: ObligationCategory;
   kind: ObligationKind;
   installmentAmount: number;
+  downPayment?: number;
   totalAmount: number;
   remainingAmount: number;
   totalInstallments: number;
@@ -362,6 +363,7 @@ function docToObligation(id: string, data: DocumentData): Obligation {
     category: VALID_CATEGORIES.includes(data.category) ? data.category : 'other',
     kind: VALID_KINDS.includes(data.kind) ? data.kind : 'installment',
     installmentAmount: Number(data.installmentAmount ?? 0),
+    downPayment: Number(data.downPayment ?? 0),
     totalAmount: Number(data.totalAmount ?? 0),
     remainingAmount: Number(data.remainingAmount ?? 0),
     totalInstallments: Number(data.totalInstallments ?? 0),
@@ -437,6 +439,10 @@ function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraft
     : 'installment';
 
   const installmentAmount = roundMoney(clampNumber(draft.installmentAmount, 0.01, BLUEPRINT_LIMITS.MAX_BUDGET));
+  const downPayment =
+    kind === 'installment'
+      ? roundMoney(clampNumber(draft.downPayment, 0, 100_000_000))
+      : 0;
   const totalAmount =
     kind === 'recurring'
       ? 0
@@ -482,6 +488,7 @@ function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraft
     category,
     kind,
     installmentAmount,
+    downPayment,
     totalAmount,
     remainingAmount,
     totalInstallments,
@@ -1273,6 +1280,7 @@ export async function updateObligationApi(
       category: clean.category,
       kind: clean.kind,
       installmentAmount: clean.installmentAmount,
+      downPayment: clean.downPayment,
       totalAmount: clean.totalAmount,
       remainingAmount: clean.remainingAmount,
       totalInstallments: clean.totalInstallments,
@@ -1432,6 +1440,7 @@ export async function seedSamplesApi(_token: string): Promise<{ obligations: Obl
       category: 'cards',
       kind: 'card_debt',
       installmentAmount: 180,
+      downPayment: 0,
       totalAmount: 2400,
       remainingAmount: 1850,
       totalInstallments: 0,
@@ -1448,6 +1457,7 @@ export async function seedSamplesApi(_token: string): Promise<{ obligations: Obl
       category: 'financing',
       kind: 'installment',
       installmentAmount: 95,
+      downPayment: 0,
       totalAmount: 1140,
       remainingAmount: 760,
       totalInstallments: 12,
@@ -1464,6 +1474,7 @@ export async function seedSamplesApi(_token: string): Promise<{ obligations: Obl
       category: 'gym',
       kind: 'recurring',
       installmentAmount: 39.9,
+      downPayment: 0,
       totalAmount: 0,
       remainingAmount: 0,
       totalInstallments: 0,

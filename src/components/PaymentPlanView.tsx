@@ -83,6 +83,7 @@ export function PaymentPlanView({
       : enabledCategories[0] ?? 'cards',
   );
   const [debtTotalAmount, setDebtTotalAmount] = useState('');
+  const [debtDownPayment, setDebtDownPayment] = useState('0');
   const [debtTotalInstallments, setDebtTotalInstallments] = useState('12');
   const [debtInstallmentAmount, setDebtInstallmentAmount] = useState('');
   const [installmentManuallyEdited, setInstallmentManuallyEdited] = useState(false);
@@ -176,6 +177,7 @@ export function PaymentPlanView({
         : enabledCategories[0] ?? 'cards',
     );
     setDebtTotalAmount('');
+    setDebtDownPayment('0');
     setDebtTotalInstallments('12');
     setDebtInstallmentAmount('');
     setInstallmentManuallyEdited(false);
@@ -191,6 +193,7 @@ export function PaymentPlanView({
 
   const recalcFromDebtAndInstallments = (
     nextTotalStr: string,
+    nextDownStr: string,
     nextCountStr: string,
     nextPaidCountStr: string,
     keepManualInst: boolean,
@@ -198,13 +201,16 @@ export function PaymentPlanView({
     currentInstStr: string,
   ) => {
     const totalNum = parseFloat(nextTotalStr) || 0;
+    const rawDown = Math.max(0, parseFloat(nextDownStr) || 0);
+    const downNum = totalNum > 0 ? Math.min(totalNum, rawDown) : rawDown;
+    const financedNum = Math.max(0, totalNum - downNum);
     const countNum = Math.max(0, parseInt(nextCountStr, 10) || 0);
     const paidNum = Math.max(0, parseInt(nextPaidCountStr, 10) || 0);
 
     let instVal = parseFloat(currentInstStr) || 0;
     if (!keepManualInst) {
-      if (totalNum > 0 && countNum > 0) {
-        instVal = Number((totalNum / countNum).toFixed(2));
+      if (financedNum > 0 && countNum > 0) {
+        instVal = Number((financedNum / countNum).toFixed(2));
         setDebtInstallmentAmount(String(instVal));
       } else {
         setDebtInstallmentAmount('');
@@ -214,7 +220,10 @@ export function PaymentPlanView({
 
     if (!keepManualPaid) {
       if (paidNum > 0 && instVal > 0) {
-        const abated = Math.min(totalNum > 0 ? totalNum : instVal * paidNum, Number((instVal * paidNum).toFixed(2)));
+        const abated = Math.min(
+          financedNum > 0 ? financedNum : instVal * paidNum,
+          Number((instVal * paidNum).toFixed(2)),
+        );
         setDebtAlreadyPaidAmount(String(abated));
       } else {
         setDebtAlreadyPaidAmount('0');
@@ -225,6 +234,20 @@ export function PaymentPlanView({
   const handleDebtTotalChange = (val: string) => {
     setDebtTotalAmount(val);
     recalcFromDebtAndInstallments(
+      val,
+      debtDownPayment,
+      debtTotalInstallments,
+      debtPaidInstallments,
+      installmentManuallyEdited,
+      paidAmountManuallyEdited,
+      debtInstallmentAmount,
+    );
+  };
+
+  const handleDebtDownPaymentChange = (val: string) => {
+    setDebtDownPayment(val);
+    recalcFromDebtAndInstallments(
+      debtTotalAmount,
       val,
       debtTotalInstallments,
       debtPaidInstallments,
@@ -238,6 +261,7 @@ export function PaymentPlanView({
     setDebtTotalInstallments(val);
     recalcFromDebtAndInstallments(
       debtTotalAmount,
+      debtDownPayment,
       val,
       debtPaidInstallments,
       installmentManuallyEdited,
@@ -253,8 +277,13 @@ export function PaymentPlanView({
       const instVal = parseFloat(val) || 0;
       const paidCnt = Math.max(0, parseInt(debtPaidInstallments, 10) || 0);
       const totVal = parseFloat(debtTotalAmount) || 0;
+      const downVal = Math.max(0, parseFloat(debtDownPayment) || 0);
+      const financedVal = Math.max(0, totVal - Math.min(totVal, downVal));
       if (paidCnt > 0 && instVal > 0) {
-        const abated = Math.min(totVal > 0 ? totVal : instVal * paidCnt, Number((instVal * paidCnt).toFixed(2)));
+        const abated = Math.min(
+          financedVal > 0 ? financedVal : instVal * paidCnt,
+          Number((instVal * paidCnt).toFixed(2)),
+        );
         setDebtAlreadyPaidAmount(String(abated));
       }
     }
@@ -264,6 +293,7 @@ export function PaymentPlanView({
     setDebtPaidInstallments(val);
     recalcFromDebtAndInstallments(
       debtTotalAmount,
+      debtDownPayment,
       debtTotalInstallments,
       val,
       installmentManuallyEdited,
@@ -273,6 +303,9 @@ export function PaymentPlanView({
   };
 
   const parsedTotalDebt = Math.max(0, parseFloat(debtTotalAmount) || 0);
+  const rawDownPayment = Math.max(0, parseFloat(debtDownPayment) || 0);
+  const parsedDownPayment = Math.min(parsedTotalDebt, rawDownPayment);
+  const financedAfterDown = Math.max(0, Number((parsedTotalDebt - parsedDownPayment).toFixed(2)));
   const parsedTotalInstallments = Math.max(
     1,
     Math.min(BLUEPRINT_LIMITS.MAX_INSTALLMENTS, parseInt(debtTotalInstallments, 10) || 1),
@@ -281,13 +314,19 @@ export function PaymentPlanView({
     0,
     Math.min(parsedTotalInstallments, parseInt(debtPaidInstallments, 10) || 0),
   );
-  const parsedAlreadyPaid = Math.max(0, Math.min(parsedTotalDebt, parseFloat(debtAlreadyPaidAmount) || 0));
-  const previewRemainingDebt = Math.max(0, Number((parsedTotalDebt - parsedAlreadyPaid).toFixed(2)));
+  const parsedAlreadyPaid = Math.max(
+    0,
+    Math.min(financedAfterDown, parseFloat(debtAlreadyPaidAmount) || 0),
+  );
+  const previewRemainingDebt = Math.max(
+    0,
+    Number((financedAfterDown - parsedAlreadyPaid).toFixed(2)),
+  );
   const previewInstallmentValue =
     parseFloat(debtInstallmentAmount) > 0
       ? parseFloat(debtInstallmentAmount)
-      : parsedTotalDebt > 0
-        ? Number((parsedTotalDebt / parsedTotalInstallments).toFixed(2))
+      : financedAfterDown > 0
+        ? Number((financedAfterDown / parsedTotalInstallments).toFixed(2))
         : 0;
 
   const handleCreateDebtSubmit = async (e: FormEvent) => {
@@ -300,6 +339,14 @@ export function PaymentPlanView({
     }
     if (parsedTotalDebt <= 0) {
       setDebtError('Indique o valor total da dívida superior a zero.');
+      return;
+    }
+    if (rawDownPayment > parsedTotalDebt) {
+      setDebtError('O valor de entrada não pode ser superior ao valor total da dívida.');
+      return;
+    }
+    if (rawDownPayment >= parsedTotalDebt) {
+      setDebtError('Para contratos em prestações, o valor de entrada deve ser inferior ao valor total da dívida.');
       return;
     }
     if (parsedTotalInstallments < 1) {
@@ -326,6 +373,7 @@ export function PaymentPlanView({
         category: debtCategory,
         kind: 'installment',
         installmentAmount: Number(previewInstallmentValue.toFixed(2)),
+        downPayment: Number(parsedDownPayment.toFixed(2)),
         totalAmount: Number(parsedTotalDebt.toFixed(2)),
         remainingAmount: isAlreadyPaidOff ? 0 : previewRemainingDebt,
         totalInstallments: parsedTotalInstallments,
@@ -545,6 +593,15 @@ export function PaymentPlanView({
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {CATEGORY_META[ob.category].shortLabel}
                         {ob.provider ? ` · ${ob.provider}` : ''}
+                        {(ob.downPayment ?? 0) > 0 && (
+                          <>
+                            {' · '}
+                            Entrada:{' '}
+                            <span className="font-mono tabular-nums font-medium text-slate-700 dark:text-slate-300">
+                              {formatCurrency(ob.downPayment, currency)}
+                            </span>
+                          </>
+                        )}
                         {' · '}
                         Parcela:{' '}
                         <span className="font-mono tabular-nums font-medium text-slate-700 dark:text-slate-300">
@@ -1037,7 +1094,7 @@ export function PaymentPlanView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Valor Total da Dívida ({currency}) *
@@ -1049,7 +1106,22 @@ export function PaymentPlanView({
                     required
                     value={debtTotalAmount}
                     onChange={(e) => handleDebtTotalChange(e.target.value)}
-                    placeholder="Ex.: 5000.00"
+                    placeholder="Ex.: 1080.00"
+                    className={inputMonoClass}
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Valor de Entrada ({currency})
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={debtDownPayment}
+                    onChange={(e) => handleDebtDownPaymentChange(e.target.value)}
+                    placeholder="Ex.: 180.00"
                     className={inputMonoClass}
                   />
                 </div>
@@ -1065,7 +1137,7 @@ export function PaymentPlanView({
                     required
                     value={debtTotalInstallments}
                     onChange={(e) => handleDebtTotalInstallmentsChange(e.target.value)}
-                    placeholder="Ex.: 24"
+                    placeholder="Ex.: 36"
                     className={inputMonoClass}
                   />
                 </div>
@@ -1104,7 +1176,7 @@ export function PaymentPlanView({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Valor Já Abatido ({currency})
+                    Valor Já Abatido em Parcelas ({currency})
                   </label>
                   <input
                     type="number"
@@ -1121,11 +1193,17 @@ export function PaymentPlanView({
               </div>
 
               {parsedTotalDebt > 0 && (
-                <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-3 text-xs">
+                <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div>
                     <span className="text-slate-500 dark:text-slate-400 block">Dívida Inicial</span>
                     <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                       {formatCurrency(parsedTotalDebt, currency)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400 block">Entrada</span>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                      {formatCurrency(parsedDownPayment, currency)}
                     </span>
                   </div>
                   <div>
@@ -1134,7 +1212,7 @@ export function PaymentPlanView({
                       {formatCurrency(previewRemainingDebt, currency)}
                     </span>
                   </div>
-                  <div className="text-right">
+                  <div className="sm:text-right">
                     <span className="text-slate-500 dark:text-slate-400 block">Parcelas Restantes</span>
                     <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                       {Math.max(0, parsedTotalInstallments - parsedPaidInstallments)} de{' '}

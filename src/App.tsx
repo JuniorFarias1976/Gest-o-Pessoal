@@ -1392,6 +1392,14 @@ export default function App() {
                                           <span>{ob.provider}</span>
                                         </>
                                       )}
+                                      {ob.kind === 'installment' && (ob.downPayment ?? 0) > 0 && (
+                                        <>
+                                          <span aria-hidden="true">·</span>
+                                          <span className="font-mono tabular-nums">
+                                            Entrada: {formatCurrency(ob.downPayment, currency)}
+                                          </span>
+                                        </>
+                                      )}
                                       {ob.interestRateMonthly > 0 && (
                                         <>
                                           <span aria-hidden="true">·</span>

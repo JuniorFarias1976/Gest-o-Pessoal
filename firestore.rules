@@ -183,7 +183,7 @@ service cloud.firestore {
         'createdAt', 'updatedAt'
       ]) && data.keys().hasOnly([
         'ownerId', 'title', 'provider', 'category', 'kind',
-        'installmentAmount', 'totalAmount', 'remainingAmount',
+        'installmentAmount', 'downPayment', 'totalAmount', 'remainingAmount',
         'totalInstallments', 'paidInstallments', 'interestRateMonthly',
         'nextDueDate', 'alertDaysBefore', 'status', 'notes',
         'createdAt', 'updatedAt'
@@ -201,6 +201,7 @@ service cloud.firestore {
       data.installmentAmount is number &&
       data.installmentAmount > 0 &&
       data.installmentAmount <= 10000000 &&
+      (!('downPayment' in data) || (data.downPayment is number && data.downPayment >= 0 && data.downPayment <= 100000000)) &&
       data.totalAmount is number &&
       data.totalAmount >= 0 &&
       data.totalAmount <= 100000000 &&
@@ -434,9 +435,9 @@ service cloud.firestore {
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'provider', 'category', 'kind', 'installmentAmount',
-              'totalAmount', 'remainingAmount', 'totalInstallments', 'paidInstallments',
-              'interestRateMonthly', 'nextDueDate', 'alertDaysBefore', 'status',
-              'notes', 'updatedAt'
+              'downPayment', 'totalAmount', 'remainingAmount', 'totalInstallments',
+              'paidInstallments', 'interestRateMonthly', 'nextDueDate',
+              'alertDaysBefore', 'status', 'notes', 'updatedAt'
             ])
           );
         allow delete: if isValidId(userId) && isValidId(obligationId) && isActiveOwner(userId);

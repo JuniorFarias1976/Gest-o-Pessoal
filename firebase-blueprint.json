@@ -278,6 +278,10 @@
           "type": "number",
           "description": "Valor da parcela mensal."
         },
+        "downPayment": {
+          "type": "number",
+          "description": "Valor de entrada inicial pago na contratacao ou compra em prestacoes."
+        },
         "totalAmount": {
           "type": "number",
           "description": "Valor total original."

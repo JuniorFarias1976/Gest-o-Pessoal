@@ -78,6 +78,7 @@ export interface Obligation {
   category: ObligationCategory;
   kind: ObligationKind;
   installmentAmount: number;
+  downPayment: number;
   totalAmount: number;
   remainingAmount: number;
   totalInstallments: number;
