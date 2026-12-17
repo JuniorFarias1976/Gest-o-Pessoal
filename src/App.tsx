@@ -88,6 +88,7 @@ import {
   formatCurrency,
   formatShortDate,
   getObligationUrgency,
+  getRecurringContractTotal,
 } from './lib/financeUtils';
 import {
   CATEGORY_META,
@@ -1511,6 +1512,9 @@ export default function App() {
                                           <span className="font-mono tabular-nums">
                                             {ob.paidInstallments} meses pagos
                                           </span>
+                                        </div>
+                                        <div className="text-[11px] font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                                          Total contrato: {formatCurrency(getRecurringContractTotal(ob), currency)}
                                         </div>
                                         {ob.contractEndDate ? (
                                           <div

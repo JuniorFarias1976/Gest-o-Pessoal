@@ -1,7 +1,8 @@
-import type {
-  CurrencyCode,
-  Obligation,
-  PayoffStrategy,
+import {
+  CONTRACT_PERIOD_META,
+  type CurrencyCode,
+  type Obligation,
+  type PayoffStrategy,
 } from '../types/finance';
 
 export function emailToDocId(email: string): string {
@@ -66,6 +67,15 @@ export function formatCurrency(value: number, currency: CurrencyCode = 'EUR'): s
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(Number.isFinite(value) ? value : 0);
+}
+
+export function getRecurringContractTotal(
+  ob: Pick<Obligation, 'kind' | 'installmentAmount' | 'contractPeriod' | 'totalAmount'>,
+): number {
+  if (ob.kind !== 'recurring') return ob.totalAmount;
+  if (ob.totalAmount > 0) return ob.totalAmount;
+  const months = CONTRACT_PERIOD_META[ob.contractPeriod ?? 'monthly']?.months ?? 1;
+  return Math.round(ob.installmentAmount * months * 100) / 100;
 }
 
 export function formatShortDate(isoDate: string): string {
@@ -442,8 +452,8 @@ export function buildSampleObligations(ownerId: string): Omit<Obligation, 'id' |
       kind: 'recurring',
       installmentAmount: 49.9,
       downPayment: 0,
-      totalAmount: 49.9,
-      remainingAmount: 49.9,
+      totalAmount: 598.8,
+      remainingAmount: 0,
       totalInstallments: 0,
       paidInstallments: 8,
       interestRateMonthly: 0,
@@ -464,8 +474,8 @@ export function buildSampleObligations(ownerId: string): Omit<Obligation, 'id' |
       kind: 'recurring',
       installmentAmount: 62.4,
       downPayment: 0,
-      totalAmount: 62.4,
-      remainingAmount: 62.4,
+      totalAmount: 374.4,
+      remainingAmount: 0,
       totalInstallments: 0,
       paidInstallments: 11,
       interestRateMonthly: 0,

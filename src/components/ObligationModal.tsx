@@ -12,7 +12,7 @@ import {
   type ObligationKind,
   type ObligationStatus,
 } from '../types/finance';
-import { addMonthsISO, getTodayISO } from '../lib/financeUtils';
+import { addMonthsISO, formatCurrency, getTodayISO } from '../lib/financeUtils';
 import type { ObligationDraftInput } from '../lib/apiClient';
 import { DateInput } from './DateInput';
 
@@ -122,16 +122,23 @@ export function ObligationModal({
 
   if (!isOpen) return null;
 
+  const recurringMonths = CONTRACT_PERIOD_META[contractPeriod].months;
+  const recurringMonthlyFee = Math.max(0, parseFloat(installmentAmount) || 0);
+  const recurringContractTotal = Number((recurringMonthlyFee * recurringMonths).toFixed(2));
+
   const handleKindChange = (newKind: ObligationKind) => {
     setKind(newKind);
     if (!editing) {
       if (newKind === 'recurring') {
+        const calcContractTotal = Number(
+          ((parseFloat(installmentAmount) || 0) * CONTRACT_PERIOD_META[contractPeriod].months).toFixed(2),
+        );
         setDownPayment('0');
         setTotalInstallments('0');
         setPaidInstallments('0');
         setInterestRateMonthly('0');
-        setTotalAmount(installmentAmount);
-        setRemainingAmount(installmentAmount);
+        setTotalAmount(String(calcContractTotal));
+        setRemainingAmount('0');
         if (BLUEPRINT_LIMITS.DATE_PATTERN.test(startDate)) {
           setContractEndDate(addMonthsISO(startDate, CONTRACT_PERIOD_META[contractPeriod].months));
           setContractEndManuallyEdited(false);
@@ -155,6 +162,13 @@ export function ObligationModal({
 
   const handleContractPeriodChange = (nextPeriod: ContractPeriod) => {
     setContractPeriod(nextPeriod);
+    if (kind === 'recurring') {
+      const calcContractTotal = Number(
+        ((parseFloat(installmentAmount) || 0) * CONTRACT_PERIOD_META[nextPeriod].months).toFixed(2),
+      );
+      setTotalAmount(String(calcContractTotal));
+      setRemainingAmount('0');
+    }
     if (!contractEndManuallyEdited && BLUEPRINT_LIMITS.DATE_PATTERN.test(startDate)) {
       setContractEndDate(addMonthsISO(startDate, CONTRACT_PERIOD_META[nextPeriod].months));
     }
@@ -181,8 +195,11 @@ export function ObligationModal({
         setTotalAmount(String(calcTotal));
         setRemainingAmount(String(calcRemaining));
       } else if (kind === 'recurring') {
-        setTotalAmount(String(instVal));
-        setRemainingAmount(String(instVal));
+        const calcContractTotal = Number(
+          (instVal * CONTRACT_PERIOD_META[contractPeriod].months).toFixed(2),
+        );
+        setTotalAmount(String(calcContractTotal));
+        setRemainingAmount('0');
       }
     }
   };
@@ -218,8 +235,11 @@ export function ObligationModal({
     }
 
     const downAmt = kind === 'installment' ? Math.max(0, parseFloat(downPayment) || 0) : 0;
-    const totAmt = kind === 'recurring' ? instAmt : Math.max(0, parseFloat(totalAmount) || 0);
-    const remAmt = kind === 'recurring' ? instAmt : Math.max(0, parseFloat(remainingAmount) || 0);
+    const totAmt =
+      kind === 'recurring'
+        ? Number((instAmt * CONTRACT_PERIOD_META[contractPeriod].months).toFixed(2))
+        : Math.max(0, parseFloat(totalAmount) || 0);
+    const remAmt = kind === 'recurring' ? 0 : Math.max(0, parseFloat(remainingAmount) || 0);
     if (kind === 'installment' && totAmt > 0 && downAmt > totAmt) {
       setErrorMsg('O valor de entrada não pode ultrapassar o valor total inicial.');
       return;
@@ -402,7 +422,23 @@ export function ObligationModal({
               />
             </div>
 
-            {kind !== 'recurring' && (
+            {kind === 'recurring' ? (
+              <div className="sm:col-span-2 flex flex-col justify-center px-4 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Valor Total do Contrato ({recurringMonths}{' '}
+                  {recurringMonths === 1 ? 'mês' : 'meses'})
+                </span>
+                <div className="flex items-baseline justify-between gap-2 mt-0.5 flex-wrap">
+                  <span className="text-base font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400">
+                    {formatCurrency(recurringContractTotal, currency)}
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {formatCurrency(recurringMonthlyFee, currency)}/mês ·{' '}
+                    {CONTRACT_PERIOD_META[contractPeriod].shortLabel}
+                  </span>
+                </div>
+              </div>
+            ) : (
               <>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">

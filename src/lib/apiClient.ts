@@ -362,25 +362,34 @@ function docToAppConfig(data?: DocumentData): AppConfig {
 }
 
 function docToObligation(id: string, data: DocumentData): Obligation {
+  const kind: ObligationKind = VALID_KINDS.includes(data.kind) ? data.kind : 'installment';
+  const installmentAmount = Number(data.installmentAmount ?? 0);
+  const contractPeriod: ContractPeriod = VALID_CONTRACT_PERIODS.includes(data.contractPeriod)
+    ? data.contractPeriod
+    : 'monthly';
+  const rawTotalAmount = Number(data.totalAmount ?? 0);
+  const totalAmount =
+    kind === 'recurring' && rawTotalAmount <= 0
+      ? roundMoney(installmentAmount * (CONTRACT_PERIOD_META[contractPeriod]?.months ?? 1))
+      : rawTotalAmount;
+
   return {
     id,
     ownerId: String(data.ownerId ?? ''),
     title: String(data.title ?? ''),
     provider: String(data.provider ?? ''),
     category: VALID_CATEGORIES.includes(data.category) ? data.category : 'other',
-    kind: VALID_KINDS.includes(data.kind) ? data.kind : 'installment',
-    installmentAmount: Number(data.installmentAmount ?? 0),
+    kind,
+    installmentAmount,
     downPayment: Number(data.downPayment ?? 0),
-    totalAmount: Number(data.totalAmount ?? 0),
+    totalAmount,
     remainingAmount: Number(data.remainingAmount ?? 0),
     totalInstallments: Number(data.totalInstallments ?? 0),
     paidInstallments: Number(data.paidInstallments ?? 0),
     interestRateMonthly: Number(data.interestRateMonthly ?? 0),
     startDate: normalizeOptionalDateString(data.startDate),
     nextDueDate: normalizeDateString(data.nextDueDate, todayISO()),
-    contractPeriod: VALID_CONTRACT_PERIODS.includes(data.contractPeriod)
-      ? data.contractPeriod
-      : 'monthly',
+    contractPeriod,
     contractEndDate: normalizeOptionalDateString(data.contractEndDate),
     autoRenew: typeof data.autoRenew === 'boolean' ? data.autoRenew : true,
     alertDaysBefore: Number(data.alertDaysBefore ?? 5),
@@ -456,9 +465,14 @@ function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraft
     kind === 'installment'
       ? roundMoney(clampNumber(draft.downPayment, 0, 100_000_000))
       : 0;
+  const contractPeriod: ContractPeriod =
+    kind === 'recurring' && VALID_CONTRACT_PERIODS.includes(draft.contractPeriod as ContractPeriod)
+      ? (draft.contractPeriod as ContractPeriod)
+      : 'monthly';
+  const periodMonths = CONTRACT_PERIOD_META[contractPeriod]?.months ?? 1;
   const totalAmount =
     kind === 'recurring'
-      ? 0
+      ? roundMoney(installmentAmount * periodMonths)
       : roundMoney(clampNumber(draft.totalAmount, 0, 100_000_000));
   const remainingAmount =
     kind === 'recurring'
@@ -482,10 +496,6 @@ function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraft
   );
   const startDate = normalizeOptionalDateString(draft.startDate);
   const nextDueDate = normalizeDateString(draft.nextDueDate, todayISO());
-  const contractPeriod: ContractPeriod =
-    kind === 'recurring' && VALID_CONTRACT_PERIODS.includes(draft.contractPeriod as ContractPeriod)
-      ? (draft.contractPeriod as ContractPeriod)
-      : 'monthly';
   const contractEndDate =
     kind === 'recurring' ? normalizeOptionalDateString(draft.contractEndDate) : '';
   const autoRenew = kind === 'recurring' ? draft.autoRenew !== false : false;
@@ -1371,6 +1381,9 @@ export async function renewObligationContractApi(
     const installmentAmount = roundMoney(
       clampNumber(input.installmentAmount, 0.01, BLUEPRINT_LIMITS.MAX_BUDGET),
     );
+    const totalAmount = roundMoney(
+      installmentAmount * (CONTRACT_PERIOD_META[contractPeriod]?.months ?? 1),
+    );
     const autoRenew = Boolean(input.autoRenew);
     const notes =
       typeof input.notes === 'string'
@@ -1383,6 +1396,7 @@ export async function renewObligationContractApi(
       contractEndDate,
       nextDueDate,
       installmentAmount,
+      totalAmount,
       autoRenew,
       status: 'active',
       notes,
@@ -1397,6 +1411,7 @@ export async function renewObligationContractApi(
         contractEndDate,
         nextDueDate,
         installmentAmount,
+        totalAmount,
         autoRenew,
         status: 'active',
         notes,
@@ -1604,7 +1619,7 @@ export async function seedSamplesApi(_token: string): Promise<{ obligations: Obl
       kind: 'recurring',
       installmentAmount: 39.9,
       downPayment: 0,
-      totalAmount: 0,
+      totalAmount: 478.8,
       remainingAmount: 0,
       totalInstallments: 0,
       paidInstallments: 6,

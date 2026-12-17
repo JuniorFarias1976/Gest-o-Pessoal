@@ -7,7 +7,12 @@ import {
   type CurrencyCode,
   type Obligation,
 } from '../types/finance';
-import { formatCurrency, formatShortDate, getTodayISO } from '../lib/financeUtils';
+import {
+  formatCurrency,
+  formatShortDate,
+  getRecurringContractTotal,
+  getTodayISO,
+} from '../lib/financeUtils';
 import { DateInput } from './DateInput';
 
 interface PaymentModalProps {
@@ -206,8 +211,11 @@ export function PaymentModal({
                   <span className="text-slate-500 dark:text-slate-400 block">
                     Contrato {CONTRACT_PERIOD_META[obligation.contractPeriod ?? 'monthly'].shortLabel}
                   </span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums block">
+                    Total: {formatCurrency(getRecurringContractTotal(obligation), currency)}
+                  </span>
                   {obligation.contractEndDate ? (
-                    <span className="font-mono font-medium text-slate-800 dark:text-slate-200 tabular-nums">
+                    <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 tabular-nums">
                       Até {formatShortDate(obligation.contractEndDate)}
                     </span>
                   ) : (

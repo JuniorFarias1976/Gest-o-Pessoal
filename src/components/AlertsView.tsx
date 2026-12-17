@@ -11,6 +11,7 @@ import {
   formatCurrency,
   formatShortDate,
   getObligationUrgency,
+  getRecurringContractTotal,
 } from '../lib/financeUtils';
 
 interface AlertsViewProps {
@@ -250,7 +251,11 @@ export function AlertsView({
                     <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                       {formatCurrency(ob.installmentAmount, currency)}
                     </div>
-                    {ob.kind !== 'recurring' && (
+                    {ob.kind === 'recurring' ? (
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        Total contrato: {formatCurrency(getRecurringContractTotal(ob), currency)}
+                      </div>
+                    ) : (
                       <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                         Restam {formatCurrency(ob.remainingAmount, currency)}
                       </div>
