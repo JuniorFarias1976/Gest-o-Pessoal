@@ -194,6 +194,10 @@ export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
       }
 
       if (!isJsonResponse(res)) {
+        if (attempt < 2) {
+          await sleep(retryDelaysMs[attempt]);
+          continue;
+        }
         throw new Error(STATIC_HOST_ERROR_MSG);
       }
 
