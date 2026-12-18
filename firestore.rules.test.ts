@@ -113,4 +113,13 @@ export const dirtyDozenPayloads: AdversarialTestCase[] = [
     payload: { ownerId: 'uid1', obligationId: 'non_existent_id', amount: 50 },
     expectedResult: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Orphan Property Expense Record',
+    operation: 'create',
+    path: 'accounts/uid1/propertyExpenses/pexp1',
+    auth: { uid: 'uid1' },
+    payload: { ownerId: 'uid1', propertyId: 'non_existent_prop_id', amount: 650 },
+    expectedResult: 'PERMISSION_DENIED',
+  },
 ];

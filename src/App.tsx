@@ -9,6 +9,7 @@ import {
   Dumbbell,
   HardDrive,
   History,
+  Home,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -39,6 +40,7 @@ import { ObligationModal } from './components/ObligationModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PaymentModal } from './components/PaymentModal';
 import { PaymentPlanView } from './components/PaymentPlanView';
+import { PropertiesView } from './components/PropertiesView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RenewContractModal } from './components/RenewContractModal';
 import { VehiclesView } from './components/VehiclesView';
@@ -46,16 +48,21 @@ import {
   changeOwnPassword,
   createAdminUserApi,
   createObligationApi,
+  createPropertyApi,
+  createPropertyExpenseApi,
   createVehicleApi,
   createVehicleExpenseApi,
   deleteAdminUserApi,
   deleteObligationApi,
   deletePaymentApi,
+  deletePropertyApi,
+  deletePropertyExpenseApi,
   deleteVehicleApi,
   deleteVehicleExpenseApi,
   fetchAuthStatus,
   isAuthMutationInProgress,
   payObligationApi,
+  payPropertyExpenseInstallmentApi,
   payVehicleExpenseInstallmentApi,
   renewObligationContractApi,
   restoreSessionFromFirebaseUser,
@@ -65,15 +72,20 @@ import {
   signOutSession,
   subscribeAdminUsersLive,
   subscribeWorkspaceLive,
+  togglePropertyExpensePaidApi,
   toggleVehicleExpensePaidApi,
   updateAdminCredentialsApi,
   updateAdminUserApi,
   updateAppConfigApi,
   updateObligationApi,
+  updatePropertyApi,
+  updatePropertyExpenseApi,
   updateVehicleApi,
   updateVehicleExpenseApi,
   type AuthSessionResponse,
   type ObligationDraftInput,
+  type PropertyDraftInput,
+  type PropertyExpenseDraftInput,
   type RenewContractInput,
   type VehicleDraftInput,
   type VehicleExpenseDraftInput,
@@ -84,6 +96,7 @@ import { auth } from './lib/firebase';
 import { exportBackupJsonFile } from './lib/persistentMirror';
 import {
   computePaymentPlan,
+  computePropertyOverviewSummary,
   computeVehicleOverviewSummary,
   daysUntilDate,
   formatCurrency,
@@ -105,19 +118,22 @@ import {
   type ObligationCategory,
   type PaymentRecord,
   type PayoffStrategy,
+  type Property,
+  type PropertyExpense,
   type UserPlanSettings,
   type UserRole,
   type Vehicle,
   type VehicleExpense,
 } from './types/finance';
 
-type NavTab = 'overview' | 'alerts' | 'plan' | 'vehicles' | 'history' | 'admin';
+type NavTab = 'overview' | 'alerts' | 'plan' | 'vehicles' | 'properties' | 'history' | 'admin';
 
 const BASE_NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Painel Geral', icon: LayoutDashboard },
   { id: 'alerts', label: 'Alertas de Vencimento', icon: BellRing },
   { id: 'plan', label: 'Plano de Pagamentos', icon: CalendarClock },
   { id: 'vehicles', label: 'Veículos', icon: Car },
+  { id: 'properties', label: 'Imóveis', icon: Home },
   { id: 'history', label: 'Histórico', icon: History },
 ];
 
@@ -151,6 +167,8 @@ export default function App() {
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [vehicleExpenses, setVehicleExpenses] = useState<VehicleExpense[]>([]);
+  const [properties, setProperties] = useState<Property[]>([]);
+  const [propertyExpenses, setPropertyExpenses] = useState<PropertyExpense[]>([]);
   const [adminUsers, setAdminUsers] = useState<AuthUser[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
 
@@ -229,6 +247,8 @@ export default function App() {
     setPayments([]);
     setVehicles([]);
     setVehicleExpenses([]);
+    setProperties([]);
+    setPropertyExpenses([]);
     setAdminUsers([]);
     setActiveTab('overview');
   }, []);
@@ -293,6 +313,8 @@ export default function App() {
     setPayments(data.payments);
     setVehicles(data.vehicles ?? []);
     setVehicleExpenses(data.vehicleExpenses ?? []);
+    setProperties(data.properties ?? []);
+    setPropertyExpenses(data.propertyExpenses ?? []);
   };
 
   // Real-time Firestore synchronization across all signed-in devices
@@ -309,6 +331,8 @@ export default function App() {
       onPayments: (items) => setPayments(items),
       onVehicles: (items) => setVehicles(items),
       onVehicleExpenses: (items) => setVehicleExpenses(items),
+      onProperties: (items) => setProperties(items),
+      onPropertyExpenses: (items) => setPropertyExpenses(items),
       onAccountRevoked: () => {
         void handleSignOut();
       },
@@ -440,8 +464,16 @@ export default function App() {
         years.add(exp.dueDate.slice(0, 4));
       }
     }
+    for (const exp of propertyExpenses) {
+      if (exp.date && exp.date.length >= 4) {
+        years.add(exp.date.slice(0, 4));
+      }
+      if (exp.dueDate && exp.dueDate.length >= 4) {
+        years.add(exp.dueDate.slice(0, 4));
+      }
+    }
     return Array.from(years).sort((a, b) => a.localeCompare(b));
-  }, [obligations, payments, vehicleExpenses]);
+  }, [obligations, payments, vehicleExpenses, propertyExpenses]);
 
   const obligationMatchesYear = (ob: Obligation, targetYearStr: string): boolean => {
     if (targetYearStr === 'all') return true;
@@ -506,6 +538,15 @@ export default function App() {
     });
   }, [vehicleExpenses, yearFilter]);
 
+  const yearScopedPropertyExpenses = useMemo(() => {
+    if (yearFilter === 'all') return propertyExpenses;
+    return propertyExpenses.filter((exp) => {
+      const matchesDate = exp.date.startsWith(yearFilter);
+      const matchesDue = exp.dueDate ? exp.dueDate.startsWith(yearFilter) : false;
+      return matchesDate || matchesDue;
+    });
+  }, [propertyExpenses, yearFilter]);
+
   const currentMonthPrefix = getTodayISO().slice(0, 7);
   const currentMonthLabel = useMemo(() => {
     const label = new Intl.DateTimeFormat('pt-PT', {
@@ -518,6 +559,11 @@ export default function App() {
   const vehicleSummary = useMemo(
     () => computeVehicleOverviewSummary(vehicles, yearScopedVehicleExpenses, currentMonthPrefix),
     [vehicles, yearScopedVehicleExpenses, currentMonthPrefix],
+  );
+
+  const propertySummary = useMemo(
+    () => computePropertyOverviewSummary(properties, yearScopedPropertyExpenses, currentMonthPrefix),
+    [properties, yearScopedPropertyExpenses, currentMonthPrefix],
   );
 
   const obligationsTotalContracted = useMemo(() => {
@@ -533,13 +579,27 @@ export default function App() {
   }, [yearScopedObligations]);
 
   const combinedPendingBalance =
-    Math.round((planSummary.totalDebtBalance + vehicleSummary.totalPending) * 100) / 100;
+    Math.round(
+      (planSummary.totalDebtBalance + vehicleSummary.totalPending + propertySummary.totalPending) *
+        100,
+    ) / 100;
   const combinedMonthlyCommitment =
-    Math.round((planSummary.requiredMonthlyMinimum + vehicleSummary.monthlyInstallmentCommitment) * 100) / 100;
+    Math.round(
+      (planSummary.requiredMonthlyMinimum +
+        vehicleSummary.monthlyInstallmentCommitment +
+        propertySummary.monthlyMortgageCommitment) *
+        100,
+    ) / 100;
   const combinedTotalSpending =
-    Math.round((obligationsTotalContracted + vehicleSummary.totalAll) * 100) / 100;
+    Math.round((obligationsTotalContracted + vehicleSummary.totalAll + propertySummary.totalAll) * 100) /
+    100;
   const currentMonthCombinedOutflow =
-    Math.round((planSummary.requiredMonthlyMinimum + vehicleSummary.currentMonthSpent) * 100) / 100;
+    Math.round(
+      (planSummary.requiredMonthlyMinimum +
+        vehicleSummary.currentMonthSpent +
+        propertySummary.currentMonthSpent) *
+        100,
+    ) / 100;
 
   const filteredObligations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -743,6 +803,69 @@ export default function App() {
     setVehicleExpenses((prev) => prev.filter((ve) => ve.id !== id));
   };
 
+  // Property Handlers
+  const handleCreateProperty = async (draft: PropertyDraftInput) => {
+    const res = await createPropertyApi(token, draft);
+    setProperties((prev) => [...prev, res.property].sort((a, b) => a.name.localeCompare(b.name)));
+  };
+
+  const handleUpdateProperty = async (id: string, draft: PropertyDraftInput) => {
+    const res = await updatePropertyApi(token, id, draft);
+    setProperties((prev) =>
+      prev.map((p) => (p.id === id ? res.property : p)).sort((a, b) => a.name.localeCompare(b.name)),
+    );
+  };
+
+  const handleDeleteProperty = async (id: string) => {
+    await deletePropertyApi(token, id);
+    setProperties((prev) => prev.filter((p) => p.id !== id));
+    setPropertyExpenses((prev) => prev.filter((pe) => pe.propertyId !== id));
+  };
+
+  const handleCreatePropertyExpense = async (draft: PropertyExpenseDraftInput) => {
+    const res = await createPropertyExpenseApi(token, draft);
+    setPropertyExpenses((prev) =>
+      [res.expense, ...prev].sort((a, b) => b.date.localeCompare(a.date)),
+    );
+  };
+
+  const handleCreatePropertyExpensesBatch = async (drafts: PropertyExpenseDraftInput[]) => {
+    if (drafts.length === 0) return;
+    const created: PropertyExpense[] = [];
+    for (const draft of drafts) {
+      const res = await createPropertyExpenseApi(token, draft);
+      created.push(res.expense);
+    }
+    setPropertyExpenses((prev) =>
+      [...created, ...prev].sort((a, b) => b.date.localeCompare(a.date)),
+    );
+  };
+
+  const handleUpdatePropertyExpense = async (id: string, draft: PropertyExpenseDraftInput) => {
+    const res = await updatePropertyExpenseApi(token, id, draft);
+    setPropertyExpenses((prev) =>
+      prev.map((pe) => (pe.id === id ? res.expense : pe)).sort((a, b) => b.date.localeCompare(a.date)),
+    );
+  };
+
+  const handleTogglePropertyExpensePaid = async (id: string, isPaid: boolean) => {
+    const res = await togglePropertyExpensePaidApi(token, id, isPaid);
+    setPropertyExpenses((prev) => prev.map((pe) => (pe.id === id ? res.expense : pe)));
+  };
+
+  const handlePayPropertyExpenseInstallment = async (
+    id: string,
+    options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
+  ) => {
+    const res = await payPropertyExpenseInstallmentApi(token, id, options);
+    setPropertyExpenses((prev) => prev.map((pe) => (pe.id === id ? res.expense : pe)));
+  };
+
+  const handleDeletePropertyExpense = async (id: string) => {
+    await deletePropertyExpenseApi(token, id);
+    setPropertyExpenses((prev) => prev.filter((pe) => pe.id !== id));
+  };
+
   // Backup Handlers
   const handleExportBackup = () => {
     exportBackupJsonFile(currentUser.username, {
@@ -751,6 +874,8 @@ export default function App() {
       payments,
       vehicles,
       vehicleExpenses,
+      properties,
+      propertyExpenses,
     });
   };
 
@@ -1146,6 +1271,24 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'properties' && (
+            <PropertiesView
+              properties={properties}
+              expenses={propertyExpenses}
+              currency={currency}
+              loading={dataLoading}
+              onCreateProperty={handleCreateProperty}
+              onUpdateProperty={handleUpdateProperty}
+              onDeleteProperty={handleDeleteProperty}
+              onCreateExpense={handleCreatePropertyExpense}
+              onCreateExpensesBatch={handleCreatePropertyExpensesBatch}
+              onUpdateExpense={handleUpdatePropertyExpense}
+              onToggleExpensePaid={handleTogglePropertyExpensePaid}
+              onPayInstallment={handlePayPropertyExpenseInstallment}
+              onDeleteExpense={handleDeletePropertyExpense}
+            />
+          )}
+
           {activeTab === 'history' && (
             <HistoryView
               payments={payments}
@@ -1195,8 +1338,16 @@ export default function App() {
                     {formatCurrency(combinedPendingBalance, currency)}
                   </p>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
-                    {vehicleSummary.totalPending > 0
-                      ? `Dívidas: ${formatCurrency(planSummary.totalDebtBalance, currency)} · Veículos: ${formatCurrency(vehicleSummary.totalPending, currency)}`
+                    {vehicleSummary.totalPending > 0 || propertySummary.totalPending > 0
+                      ? `Dívidas: ${formatCurrency(planSummary.totalDebtBalance, currency)}${
+                          vehicleSummary.totalPending > 0
+                            ? ` · Veículos: ${formatCurrency(vehicleSummary.totalPending, currency)}`
+                            : ''
+                        }${
+                          propertySummary.totalPending > 0
+                            ? ` · Imóveis: ${formatCurrency(propertySummary.totalPending, currency)}`
+                            : ''
+                        }`
                       : yearFilter === 'all'
                         ? 'Cartões e financiamentos ativos'
                         : `Cartões e financiamentos · ${yearFilter}`}
@@ -1211,8 +1362,17 @@ export default function App() {
                     {formatCurrency(combinedMonthlyCommitment, currency)}
                   </p>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
-                    {vehicleSummary.monthlyInstallmentCommitment > 0
-                      ? `Compromissos: ${formatCurrency(planSummary.requiredMonthlyMinimum, currency)} · Veículos: ${formatCurrency(vehicleSummary.monthlyInstallmentCommitment, currency)}`
+                    {vehicleSummary.monthlyInstallmentCommitment > 0 ||
+                    propertySummary.monthlyMortgageCommitment > 0
+                      ? `Compromissos: ${formatCurrency(planSummary.requiredMonthlyMinimum, currency)}${
+                          vehicleSummary.monthlyInstallmentCommitment > 0
+                            ? ` · Veículos: ${formatCurrency(vehicleSummary.monthlyInstallmentCommitment, currency)}`
+                            : ''
+                        }${
+                          propertySummary.monthlyMortgageCommitment > 0
+                            ? ` · Imóveis: ${formatCurrency(propertySummary.monthlyMortgageCommitment, currency)}`
+                            : ''
+                        }`
                       : `Orçamento: ${formatCurrency(effectiveSettings.monthlyBudget, currency)}/mês`}
                   </span>
                 </div>
@@ -1233,8 +1393,8 @@ export default function App() {
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
                     {overviewUrgentItems.length > 0
                       ? 'Atrasados ou a vencer em breve'
-                      : vehicleSummary.pendingCount > 0
-                        ? `${vehicleSummary.pendingCount} pendente(s) em veículos`
+                      : vehicleSummary.pendingCount + propertySummary.pendingCount > 0
+                        ? `${vehicleSummary.pendingCount + propertySummary.pendingCount} pendente(s) em veículos/imóveis`
                         : 'Todos os prazos sob controlo'}
                   </span>
                 </div>
@@ -1260,29 +1420,39 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Consolidated General Spending Overview (Obligations + Vehicles) */}
+              {/* Consolidated General Spending Overview (Obligations + Vehicles + Properties) */}
               <section
-                aria-label="Custos dos Veículos e Noção Geral de Gastos"
+                aria-label="Custos de Veículos, Imóveis e Noção Geral de Gastos"
                 className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
               >
                 <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 dark:tracking-[0.01em]">
-                      Custos dos Veículos e Noção Geral de Gastos
+                      Custos de Veículos, Imóveis e Noção Geral de Gastos
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Consolidado de compromissos financeiros e despesas automóveis ·{' '}
-                      {yearFilter === 'all' ? 'Todos os anos' : yearFilter}
+                      Consolidado de compromissos financeiros, despesas automóveis e custos de
+                      habitação · {yearFilter === 'all' ? 'Todos os anos' : yearFilter}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('vehicles')}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Car className="w-3.5 h-3.5" />
-                    Gerir Veículos
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('vehicles')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Car className="w-3.5 h-3.5" />
+                      Gerir Veículos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('properties')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Home className="w-3.5 h-3.5" />
+                      Gerir Imóveis
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800">
@@ -1295,7 +1465,8 @@ export default function App() {
                     </p>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
                       Compromissos: {formatCurrency(obligationsTotalContracted, currency)} · Veículos:{' '}
-                      {formatCurrency(vehicleSummary.totalAll, currency)}
+                      {formatCurrency(vehicleSummary.totalAll, currency)} · Imóveis:{' '}
+                      {formatCurrency(propertySummary.totalAll, currency)}
                     </span>
                   </div>
 
@@ -1306,28 +1477,28 @@ export default function App() {
                     <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
                       {formatCurrency(vehicleSummary.totalAll, currency)}
                     </p>
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
-                      {vehicles.length} {vehicles.length === 1 ? 'veículo' : 'veículos'} ·{' '}
-                      {yearScopedVehicleExpenses.length}{' '}
-                      {yearScopedVehicleExpenses.length === 1 ? 'registo' : 'registos'}
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
+                      {vehicles.length} {vehicles.length === 1 ? 'veículo' : 'veículos'} · Pago:{' '}
+                      {formatCurrency(vehicleSummary.totalPaid, currency)}
+                      {vehicleSummary.totalPending > 0
+                        ? ` · Falta: ${formatCurrency(vehicleSummary.totalPending, currency)}`
+                        : ''}
                     </span>
                   </div>
 
                   <div className="p-5">
                     <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Veículos: Pago vs. Pendente
+                      Custos dos Imóveis
                     </span>
                     <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
-                      {formatCurrency(vehicleSummary.totalPaid, currency)}
+                      {formatCurrency(propertySummary.totalAll, currency)}
                     </p>
-                    <span
-                      className={`text-[11px] mt-1 block font-mono tabular-nums ${
-                        vehicleSummary.totalPending > 0
-                          ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      Por pagar: {formatCurrency(vehicleSummary.totalPending, currency)}
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
+                      {properties.length} {properties.length === 1 ? 'imóvel' : 'imóveis'} · Pago:{' '}
+                      {formatCurrency(propertySummary.totalPaid, currency)}
+                      {propertySummary.totalPending > 0
+                        ? ` · Falta: ${formatCurrency(propertySummary.totalPending, currency)}`
+                        : ''}
                     </span>
                   </div>
 
@@ -1340,147 +1511,237 @@ export default function App() {
                     </p>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
                       Obrigações: {formatCurrency(planSummary.requiredMonthlyMinimum, currency)} ·
-                      Veículos: {formatCurrency(vehicleSummary.currentMonthSpent, currency)}
+                      Veículos: {formatCurrency(vehicleSummary.currentMonthSpent, currency)} · Imóveis:{' '}
+                      {formatCurrency(propertySummary.currentMonthSpent, currency)}
                     </span>
                   </div>
                 </div>
 
-                {vehicles.length > 0 || yearScopedVehicleExpenses.length > 0 ? (
-                  <div className="border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
-                    <div className="p-5 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                          Distribuição por Tipo de Despesa Automóvel
-                        </span>
-                        <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          {formatCurrency(vehicleSummary.totalAll, currency)}
-                        </span>
-                      </div>
-
-                      {vehicleSummary.totalAll > 0 && (
-                        <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
-                          {vehicleSummary.fuelAndTolls > 0 && (
-                            <div
-                              className="h-full bg-teal-600 dark:bg-teal-500"
-                              style={{
-                                width: `${Math.round((vehicleSummary.fuelAndTolls / vehicleSummary.totalAll) * 100)}%`,
-                              }}
-                            />
-                          )}
-                          {vehicleSummary.maintenanceAndLegal > 0 && (
-                            <div
-                              className="h-full bg-amber-500 dark:bg-amber-400"
-                              style={{
-                                width: `${Math.round((vehicleSummary.maintenanceAndLegal / vehicleSummary.totalAll) * 100)}%`,
-                              }}
-                            />
-                          )}
-                          {vehicleSummary.installmentsAndOther > 0 && (
-                            <div
-                              className="h-full bg-slate-500 dark:bg-slate-400"
-                              style={{
-                                width: `${Math.round((vehicleSummary.installmentsAndOther / vehicleSummary.totalAll) * 100)}%`,
-                              }}
-                            />
-                          )}
-                        </div>
-                      )}
-
-                      <div className="space-y-2 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                            <span className="w-2.5 h-2.5 rounded-xs bg-teal-600 dark:bg-teal-500 inline-block shrink-0" />
-                            Combustíveis e Portagens
-                          </span>
-                          <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                            {formatCurrency(vehicleSummary.fuelAndTolls, currency)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                            <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 dark:bg-amber-400 inline-block shrink-0" />
-                            IUC, Seguros, Inspeção e Oficinas
-                          </span>
-                          <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                            {formatCurrency(vehicleSummary.maintenanceAndLegal, currency)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                            <span className="w-2.5 h-2.5 rounded-xs bg-slate-500 dark:bg-slate-400 inline-block shrink-0" />
-                            Prestações da Compra e Outros
-                          </span>
-                          <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-                            {formatCurrency(vehicleSummary.installmentsAndOther, currency)}
-                          </span>
-                        </div>
-                      </div>
+                <div className="border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
+                  {/* Vehicles Column */}
+                  <div className="p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <Car className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                        Veículos por Categoria e Viatura
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('vehicles')}
+                        className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                      >
+                        Ver detalhes
+                      </button>
                     </div>
 
-                    <div className="p-5 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                          Gastos por Veículo
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('vehicles')}
-                          className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                        >
-                          Ver detalhes
-                        </button>
-                      </div>
+                    {vehicles.length === 0 && yearScopedVehicleExpenses.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                        Nenhum veículo ou despesa automóvel registada ainda.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {vehicleSummary.totalAll > 0 && (
+                          <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                            {vehicleSummary.fuelAndTolls > 0 && (
+                              <div
+                                className="h-full bg-teal-600 dark:bg-teal-500"
+                                style={{
+                                  width: `${Math.round((vehicleSummary.fuelAndTolls / vehicleSummary.totalAll) * 100)}%`,
+                                }}
+                              />
+                            )}
+                            {vehicleSummary.maintenanceAndLegal > 0 && (
+                              <div
+                                className="h-full bg-amber-500 dark:bg-amber-400"
+                                style={{
+                                  width: `${Math.round((vehicleSummary.maintenanceAndLegal / vehicleSummary.totalAll) * 100)}%`,
+                                }}
+                              />
+                            )}
+                            {vehicleSummary.installmentsAndOther > 0 && (
+                              <div
+                                className="h-full bg-slate-500 dark:bg-slate-400"
+                                style={{
+                                  width: `${Math.round((vehicleSummary.installmentsAndOther / vehicleSummary.totalAll) * 100)}%`,
+                                }}
+                              />
+                            )}
+                          </div>
+                        )}
 
-                      {vehicleSummary.perVehicle.length === 0 ? (
-                        <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                          Despesas registadas sem veículo associado.
-                        </p>
-                      ) : (
-                        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                          {vehicleSummary.perVehicle.map((row) => (
-                            <div
-                              key={row.vehicle.id}
-                              className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        <div className="space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                              <span className="w-2.5 h-2.5 rounded-xs bg-teal-600 dark:bg-teal-500 inline-block shrink-0" />
+                              Combustíveis e Portagens
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCurrency(vehicleSummary.fuelAndTolls, currency)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                              <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 dark:bg-amber-400 inline-block shrink-0" />
+                              IUC, Seguros, Inspeção e Oficinas
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCurrency(vehicleSummary.maintenanceAndLegal, currency)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                              <span className="w-2.5 h-2.5 rounded-xs bg-slate-500 dark:bg-slate-400 inline-block shrink-0" />
+                              Prestações da Compra e Outros
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCurrency(vehicleSummary.installmentsAndOther, currency)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {vehicleSummary.perVehicle.length > 0 && (
+                          <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {vehicleSummary.perVehicle.map((row) => (
+                              <div
+                                key={row.vehicle.id}
+                                className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-xs"
+                              >
+                                <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
                                   {row.vehicle.name}
-                                  {row.vehicle.plate && (
-                                    <span className="text-slate-500 dark:text-slate-400 font-normal font-mono ml-1.5">
-                                      · {row.vehicle.plate}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                                  {row.count} {row.count === 1 ? 'registo' : 'registos'}
-                                  {row.pending > 0
-                                    ? ` · Pendente: ${formatCurrency(row.pending, currency)}`
-                                    : ' · Tudo pago'}
-                                </div>
+                                  {row.vehicle.plate ? ` (${row.vehicle.plate})` : ''}
+                                </span>
+                                <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 shrink-0">
+                                  {formatCurrency(row.total, currency)}
+                                </span>
                               </div>
-                              <div className="text-right font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 shrink-0">
-                                {formatCurrency(row.total, currency)}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Properties Column */}
+                  <div className="p-5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <Home className="w-3.5 h-3.5 text-teal-700 dark:text-teal-400" />
+                        Imóveis por Categoria e Habitação
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('properties')}
+                        className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                      >
+                        Ver detalhes
+                      </button>
                     </div>
+
+                    {properties.length === 0 && yearScopedPropertyExpenses.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                        Nenhum imóvel ou custo de habitação registado ainda.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {propertySummary.totalAll > 0 && (
+                          <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                            {propertySummary.housingCore > 0 && (
+                              <div
+                                className="h-full bg-teal-600 dark:bg-teal-500"
+                                style={{
+                                  width: `${Math.round((propertySummary.housingCore / propertySummary.totalAll) * 100)}%`,
+                                }}
+                              />
+                            )}
+                            {propertySummary.utilities > 0 && (
+                              <div
+                                className="h-full bg-amber-500 dark:bg-amber-400"
+                                style={{
+                                  width: `${Math.round((propertySummary.utilities / propertySummary.totalAll) * 100)}%`,
+                                }}
+                              />
+                            )}
+                            {propertySummary.telecomAndInternet > 0 && (
+                              <div
+                                className="h-full bg-sky-500 dark:bg-sky-400"
+                                style={{
+                                  width: `${Math.round((propertySummary.telecomAndInternet / propertySummary.totalAll) * 100)}%`,
+                                }}
+                              />
+                            )}
+                            {propertySummary.maintenanceAndOther > 0 && (
+                              <div
+                                className="h-full bg-slate-500 dark:bg-slate-400"
+                                style={{
+                                  width: `${Math.round((propertySummary.maintenanceAndOther / propertySummary.totalAll) * 100)}%`,
+                                }}
+                              />
+                            )}
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                              <span className="w-2.5 h-2.5 rounded-xs bg-teal-600 dark:bg-teal-500 inline-block shrink-0" />
+                              Renda, Prestação da Casa e Condomínio
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCurrency(propertySummary.housingCore, currency)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                              <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 dark:bg-amber-400 inline-block shrink-0" />
+                              Água, Luz e Gás
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCurrency(propertySummary.utilities, currency)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                              <span className="w-2.5 h-2.5 rounded-xs bg-sky-500 dark:bg-sky-400 inline-block shrink-0" />
+                              Telecomunicações e Internet
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                              {formatCurrency(propertySummary.telecomAndInternet, currency)}
+                            </span>
+                          </div>
+                          {propertySummary.maintenanceAndOther > 0 && (
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                                <span className="w-2.5 h-2.5 rounded-xs bg-slate-500 dark:bg-slate-400 inline-block shrink-0" />
+                                Manutenção e Outros
+                              </span>
+                              <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                                {formatCurrency(propertySummary.maintenanceAndOther, currency)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {propertySummary.perProperty.length > 0 && (
+                          <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {propertySummary.perProperty.map((row) => (
+                              <div
+                                key={row.property.id}
+                                className="py-1.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-xs"
+                              >
+                                <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                                  {row.property.name}
+                                </span>
+                                <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 shrink-0">
+                                  {formatCurrency(row.total, currency)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                ) : (
-                  <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-                    <span>
-                      Nenhum veículo ou despesa automóvel registada ainda para somar aos gastos gerais.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('vehicles')}
-                      className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
-                    >
-                      Adicionar Veículo
-                    </button>
-                  </div>
-                )}
+                </div>
               </section>
 
               {!dataLoading && yearScopedObligations.length > 0 && (
@@ -1960,6 +2221,8 @@ export default function App() {
           payments: payments.length,
           vehicles: vehicles.length,
           vehicleExpenses: vehicleExpenses.length,
+          properties: properties.length,
+          propertyExpenses: propertyExpenses.length,
         }}
         onExportBackup={handleExportBackup}
         onImportBackup={handleImportBackup}

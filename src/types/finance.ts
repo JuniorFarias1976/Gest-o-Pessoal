@@ -241,3 +241,69 @@ export const VEHICLE_CATEGORY_META: Record<
   tolls: { label: 'Portagens / Via Verde', shortLabel: 'Portagens' },
   other: { label: 'Outros Gastos', shortLabel: 'Outros' },
 };
+
+export type PropertyType = 'own' | 'rented' | 'other';
+
+export type PropertyExpenseCategory =
+  | 'rent'
+  | 'mortgage'
+  | 'condo'
+  | 'water'
+  | 'electricity'
+  | 'gas'
+  | 'telecom'
+  | 'internet'
+  | 'maintenance'
+  | 'other';
+
+export interface Property {
+  id: string;
+  ownerId: string;
+  name: string;
+  address: string;
+  propertyType: PropertyType;
+  notes: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PropertyExpense {
+  id: string;
+  ownerId: string;
+  propertyId: string;
+  category: PropertyExpenseCategory;
+  title: string;
+  provider: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD or ''
+  isPaid: boolean;
+  downPayment: number;
+  totalInstallments: number;
+  paidInstallments: number;
+  notes: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export const PROPERTY_TYPE_META: Record<PropertyType, { label: string; shortLabel: string }> = {
+  own: { label: 'Imóvel Próprio', shortLabel: 'Próprio' },
+  rented: { label: 'Imóvel Arrendado', shortLabel: 'Arrendado' },
+  other: { label: 'Outro Imóvel', shortLabel: 'Outro' },
+};
+
+export const PROPERTY_CATEGORY_META: Record<
+  PropertyExpenseCategory,
+  { label: string; shortLabel: string }
+> = {
+  rent: { label: 'Renda (Aluguer)', shortLabel: 'Renda' },
+  mortgage: { label: 'Prestação da Casa', shortLabel: 'Prestação' },
+  condo: { label: 'Condomínio, IMI e Seguros', shortLabel: 'Condomínio/IMI' },
+  water: { label: 'Água e Saneamento', shortLabel: 'Água' },
+  electricity: { label: 'Luz (Eletricidade)', shortLabel: 'Luz' },
+  gas: { label: 'Gás', shortLabel: 'Gás' },
+  telecom: { label: 'Telecomunicações', shortLabel: 'Telecomunicações' },
+  internet: { label: 'Internet / Fibra', shortLabel: 'Internet' },
+  maintenance: { label: 'Manutenção e Obras', shortLabel: 'Manutenção' },
+  other: { label: 'Outros Custos do Imóvel', shortLabel: 'Outros' },
+};

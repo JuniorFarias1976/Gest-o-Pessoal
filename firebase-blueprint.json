@@ -608,6 +608,177 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Property": {
+      "title": "Property",
+      "description": "Imovel ou habitacao registada pelo utilizador.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do proprietario."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Nome ou identificacao do imovel."
+        },
+        "address": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Morada ou localizacao."
+        },
+        "propertyType": {
+          "type": "string",
+          "enum": ["own", "rented", "other"],
+          "description": "Regime do imovel (proprio, arrendado ou outro)."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Observacoes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criacao no servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de atualizacao no servidor."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "address",
+        "propertyType",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PropertyExpense": {
+      "title": "PropertyExpense",
+      "description": "Despesa ou prestacao associada a um imovel (renda, prestacao da casa, agua, luz, gas, telecomunicacoes, internet, etc.).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do proprietario."
+        },
+        "propertyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID do imovel associado."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "rent",
+            "mortgage",
+            "condo",
+            "water",
+            "electricity",
+            "gas",
+            "telecom",
+            "internet",
+            "maintenance",
+            "other"
+          ],
+          "description": "Categoria da despesa do imovel."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Descricao da despesa."
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Entidade, senhorio, banco ou fornecedor."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Valor da despesa ou prestacao."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Data do gasto (YYYY-MM-DD)."
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 10,
+          "description": "Data de vencimento (YYYY-MM-DD ou vazio)."
+        },
+        "isPaid": {
+          "type": "boolean",
+          "description": "Estado de liquidacao."
+        },
+        "downPayment": {
+          "type": "number",
+          "description": "Entrada inicial em prestacao/credito habitacao."
+        },
+        "totalInstallments": {
+          "type": "number",
+          "description": "Total de prestacoes do credito habitacao (0 para contas/renda avulsa)."
+        },
+        "paidInstallments": {
+          "type": "number",
+          "description": "Prestacoes ja pagas."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Observacoes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de criacao no servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp de atualizacao no servidor."
+        }
+      },
+      "required": [
+        "ownerId",
+        "propertyId",
+        "category",
+        "title",
+        "provider",
+        "amount",
+        "date",
+        "dueDate",
+        "isPaid",
+        "downPayment",
+        "totalInstallments",
+        "paidInstallments",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -642,6 +813,14 @@
     "/accounts/{userId}/vehicleExpenses/{expenseId}": {
       "schema": { "$ref": "#/entities/VehicleExpense" },
       "description": "Subcolecao privada sincronizada em tempo real de despesas de veiculos."
+    },
+    "/accounts/{userId}/properties/{propertyId}": {
+      "schema": { "$ref": "#/entities/Property" },
+      "description": "Subcolecao privada sincronizada em tempo real de imoveis."
+    },
+    "/accounts/{userId}/propertyExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/PropertyExpense" },
+      "description": "Subcolecao privada sincronizada em tempo real de despesas e prestacoes de imoveis."
     }
   }
 }

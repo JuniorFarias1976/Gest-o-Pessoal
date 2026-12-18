@@ -67,6 +67,17 @@ service cloud.firestore {
       return cat in ['iuc', 'inspection', 'insurance', 'installment', 'workshop', 'fuel', 'tolls', 'other'];
     }
 
+    function isValidPropertyType(t) {
+      return t in ['own', 'rented', 'other'];
+    }
+
+    function isValidPropertyCategory(cat) {
+      return cat in [
+        'rent', 'mortgage', 'condo', 'water', 'electricity',
+        'gas', 'telecom', 'internet', 'maintenance', 'other'
+      ];
+    }
+
     function isValidKind(kind) {
       return kind in ['installment', 'card_debt', 'recurring'];
     }
@@ -332,6 +343,69 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isValidProperty(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'name', 'address', 'propertyType', 'notes', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'name', 'address', 'propertyType', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      data.name is string &&
+      data.name.size() >= 1 &&
+      data.name.size() <= 80 &&
+      data.address is string &&
+      data.address.size() <= 120 &&
+      isValidPropertyType(data.propertyType) &&
+      data.notes is string &&
+      data.notes.size() <= 300 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPropertyExpense(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'propertyId', 'category', 'title', 'provider', 'amount',
+        'date', 'dueDate', 'isPaid', 'downPayment',
+        'totalInstallments', 'paidInstallments', 'notes', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'ownerId', 'propertyId', 'category', 'title', 'provider', 'amount',
+        'date', 'dueDate', 'isPaid', 'downPayment',
+        'totalInstallments', 'paidInstallments', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string &&
+      data.ownerId == userId &&
+      data.ownerId == request.auth.uid &&
+      isValidId(data.propertyId) &&
+      isValidPropertyCategory(data.category) &&
+      data.title is string &&
+      data.title.size() >= 1 &&
+      data.title.size() <= 100 &&
+      data.provider is string &&
+      data.provider.size() <= 80 &&
+      data.amount is number &&
+      data.amount > 0 &&
+      data.amount <= 10000000 &&
+      isValidDateString(data.date) &&
+      isValidOptionalDateString(data.dueDate) &&
+      data.isPaid is bool &&
+      data.downPayment is number &&
+      data.downPayment >= 0 &&
+      data.downPayment <= 100000000 &&
+      data.totalInstallments is number &&
+      data.totalInstallments >= 0 &&
+      data.totalInstallments <= 600 &&
+      data.paidInstallments is number &&
+      data.paidInstallments >= 0 &&
+      data.paidInstallments <= 600 &&
+      (data.totalInstallments == 0 || data.paidInstallments <= data.totalInstallments) &&
+      data.notes is string &&
+      data.notes.size() <= 300 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /appMeta/{metaId} {
       allow get: if isValidId(metaId) && metaId == 'setup';
@@ -506,6 +580,52 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'vehicleId', 'category', 'title', 'provider', 'amount',
               'date', 'dueDate', 'isPaid', 'odometerKm', 'downPayment',
+              'totalInstallments', 'paidInstallments', 'notes', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId) && isValidId(expenseId) && isActiveOwner(userId);
+      }
+
+      match /properties/{propertyId} {
+        allow get: if isValidId(userId) && isValidId(propertyId) && isActiveOwner(userId);
+        allow list: if isValidId(userId) && isActiveOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(propertyId) && isActiveOwner(userId) &&
+          isValidProperty(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(propertyId) && isActiveOwner(userId) &&
+          isValidProperty(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'address', 'propertyType', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(propertyId) && isActiveOwner(userId);
+      }
+
+      match /propertyExpenses/{expenseId} {
+        allow get: if isValidId(userId) && isValidId(expenseId) && isActiveOwner(userId);
+        allow list: if isValidId(userId) && isActiveOwner(userId) &&
+          existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(expenseId) && isActiveOwner(userId) &&
+          isValidPropertyExpense(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/accounts/$(userId)/properties/$(incoming().propertyId));
+        allow update: if isValidId(userId) && isValidId(expenseId) && isActiveOwner(userId) &&
+          isValidPropertyExpense(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/accounts/$(userId)/properties/$(incoming().propertyId)) && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'paidInstallments', 'dueDate', 'isPaid', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'propertyId', 'category', 'title', 'provider', 'amount',
+              'date', 'dueDate', 'isPaid', 'downPayment',
               'totalInstallments', 'paidInstallments', 'notes', 'updatedAt'
             ])
           );

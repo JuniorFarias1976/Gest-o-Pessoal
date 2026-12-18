@@ -3,6 +3,8 @@ import {
   type CurrencyCode,
   type Obligation,
   type PayoffStrategy,
+  type Property,
+  type PropertyExpense,
   type Vehicle,
   type VehicleExpense,
 } from '../types/finance';
@@ -228,6 +230,164 @@ export function computeVehicleOverviewSummary(
     maintenanceAndLegal: Math.round(maintenanceAndLegal * 100) / 100,
     installmentsAndOther: Math.round(installmentsAndOther * 100) / 100,
     perVehicle,
+  };
+}
+
+export interface PropertyExpenseMetrics {
+  isPlan: boolean;
+  downPayment: number;
+  totalInstallments: number;
+  paidInstallments: number;
+  remainingCount: number;
+  paidAmount: number;
+  pendingAmount: number;
+  totalAmount: number;
+  progressPct: number;
+}
+
+export function getPropertyExpenseMetrics(exp: PropertyExpense): PropertyExpenseMetrics {
+  const totalInstallments = exp.category === 'mortgage' ? exp.totalInstallments || 0 : 0;
+  const downPayment = exp.category === 'mortgage' ? exp.downPayment || 0 : 0;
+  const paidInstallments = exp.category === 'mortgage' ? exp.paidInstallments || 0 : 0;
+
+  if (exp.category === 'mortgage' && totalInstallments > 0) {
+    const clampedPaid = Math.min(totalInstallments, Math.max(0, paidInstallments));
+    const remainingCount = Math.max(0, totalInstallments - clampedPaid);
+    const paidAmount = downPayment + clampedPaid * exp.amount;
+    const pendingAmount = remainingCount * exp.amount;
+    const totalAmount = paidAmount + pendingAmount;
+    const progressPct = Math.round((clampedPaid / totalInstallments) * 100);
+    return {
+      isPlan: true,
+      downPayment,
+      totalInstallments,
+      paidInstallments: clampedPaid,
+      remainingCount,
+      paidAmount,
+      pendingAmount,
+      totalAmount,
+      progressPct,
+    };
+  }
+
+  return {
+    isPlan: false,
+    downPayment: 0,
+    totalInstallments: 0,
+    paidInstallments: 0,
+    remainingCount: 0,
+    paidAmount: exp.isPaid ? exp.amount : 0,
+    pendingAmount: exp.isPaid ? 0 : exp.amount,
+    totalAmount: exp.amount,
+    progressPct: exp.isPaid ? 100 : 0,
+  };
+}
+
+export interface PropertyOverviewRow {
+  property: Property;
+  total: number;
+  paid: number;
+  pending: number;
+  count: number;
+}
+
+export interface PropertyOverviewSummary {
+  totalAll: number;
+  totalPaid: number;
+  totalPending: number;
+  pendingCount: number;
+  monthlyMortgageCommitment: number;
+  currentMonthSpent: number;
+  housingCore: number; // rent + mortgage + condo
+  utilities: number; // water + electricity + gas
+  telecomAndInternet: number; // telecom + internet
+  maintenanceAndOther: number; // maintenance + other
+  perProperty: PropertyOverviewRow[];
+}
+
+export function computePropertyOverviewSummary(
+  properties: Property[],
+  expenses: PropertyExpense[],
+  referenceMonthPrefix = getTodayISO().slice(0, 7),
+): PropertyOverviewSummary {
+  let totalAll = 0;
+  let totalPaid = 0;
+  let totalPending = 0;
+  let pendingCount = 0;
+  let monthlyMortgageCommitment = 0;
+  let currentMonthRegular = 0;
+  let housingCore = 0;
+  let utilities = 0;
+  let telecomAndInternet = 0;
+  let maintenanceAndOther = 0;
+
+  const perPropertyMap = new Map<
+    string,
+    { total: number; paid: number; pending: number; count: number }
+  >();
+
+  for (const exp of expenses) {
+    const m = getPropertyExpenseMetrics(exp);
+    totalAll += m.totalAmount;
+    totalPaid += m.paidAmount;
+    totalPending += m.pendingAmount;
+
+    if (m.isPlan ? m.remainingCount > 0 : !exp.isPaid) {
+      pendingCount += 1;
+    }
+
+    if (exp.category === 'mortgage') {
+      if (m.isPlan ? m.remainingCount > 0 : !exp.isPaid) {
+        monthlyMortgageCommitment += exp.amount;
+      }
+    } else if (exp.date && exp.date.startsWith(referenceMonthPrefix)) {
+      currentMonthRegular += m.totalAmount;
+    }
+
+    if (exp.category === 'rent' || exp.category === 'mortgage' || exp.category === 'condo') {
+      housingCore += m.totalAmount;
+    } else if (
+      exp.category === 'water' ||
+      exp.category === 'electricity' ||
+      exp.category === 'gas'
+    ) {
+      utilities += m.totalAmount;
+    } else if (exp.category === 'telecom' || exp.category === 'internet') {
+      telecomAndInternet += m.totalAmount;
+    } else {
+      maintenanceAndOther += m.totalAmount;
+    }
+
+    const cur = perPropertyMap.get(exp.propertyId) ?? { total: 0, paid: 0, pending: 0, count: 0 };
+    cur.total += m.totalAmount;
+    cur.paid += m.paidAmount;
+    cur.pending += m.pendingAmount;
+    cur.count += 1;
+    perPropertyMap.set(exp.propertyId, cur);
+  }
+
+  const perProperty: PropertyOverviewRow[] = properties
+    .map((property) => {
+      const stats = perPropertyMap.get(property.id) ?? { total: 0, paid: 0, pending: 0, count: 0 };
+      return {
+        property,
+        ...stats,
+      };
+    })
+    .sort((a, b) => b.total - a.total);
+
+  return {
+    totalAll: Math.round(totalAll * 100) / 100,
+    totalPaid: Math.round(totalPaid * 100) / 100,
+    totalPending: Math.round(totalPending * 100) / 100,
+    pendingCount,
+    monthlyMortgageCommitment: Math.round(monthlyMortgageCommitment * 100) / 100,
+    currentMonthSpent: Math.round((currentMonthRegular + monthlyMortgageCommitment) * 100) / 100,
+    housingCore: Math.round(housingCore * 100) / 100,
+    utilities: Math.round(utilities * 100) / 100,
+    telecomAndInternet: Math.round(telecomAndInternet * 100) / 100,
+    maintenanceAndOther: Math.round(maintenanceAndOther * 100) / 100,
+    perProperty,
   };
 }
 

@@ -11,11 +11,20 @@ interface DataProtectionModalProps {
     payments: number;
     vehicles: number;
     vehicleExpenses: number;
+    properties: number;
+    propertyExpenses: number;
   };
   onExportBackup: () => void;
   onImportBackup: (
     payload: WorkspaceRestorePayload,
-  ) => Promise<{ obligations: number; payments: number; vehicles: number; vehicleExpenses: number }>;
+  ) => Promise<{
+    obligations: number;
+    payments: number;
+    vehicles: number;
+    vehicleExpenses: number;
+    properties: number;
+    propertyExpenses: number;
+  }>;
 }
 
 export function DataProtectionModal({
@@ -37,7 +46,9 @@ export function DataProtectionModal({
     recordSummary.obligations +
     recordSummary.payments +
     recordSummary.vehicles +
-    recordSummary.vehicleExpenses;
+    recordSummary.vehicleExpenses +
+    recordSummary.properties +
+    recordSummary.propertyExpenses;
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -50,12 +61,17 @@ export function DataProtectionModal({
       const payload = parseBackupJsonText(text);
       const added = await onImportBackup(payload);
       const totalAdded =
-        added.obligations + added.payments + added.vehicles + added.vehicleExpenses;
+        added.obligations +
+        added.payments +
+        added.vehicles +
+        added.vehicleExpenses +
+        added.properties +
+        added.propertyExpenses;
       setFeedback({
         type: 'success',
         text:
           totalAdded > 0
-            ? `Cópia importada sem apagar dados existentes (${added.obligations} obrigações, ${added.payments} pagamentos, ${added.vehicles} veículos, ${added.vehicleExpenses} gastos de veículo adicionados).`
+            ? `Cópia importada sem apagar dados existentes (${added.obligations} obrigações, ${added.payments} pagamentos, ${added.vehicles} veículos, ${added.vehicleExpenses} gastos de veículo, ${added.properties} imóveis, ${added.propertyExpenses} gastos de imóvel adicionados).`
             : 'Ficheiro verificado: todos os registos desta cópia já existem na sua conta.',
       });
     } catch (error) {
@@ -117,10 +133,10 @@ export function DataProtectionModal({
               <span className="font-semibold text-slate-800 dark:text-slate-200">
                 Sincronização em tempo real na nuvem:
               </span>{' '}
-              todos os lançamentos, pagamentos e despesas de veículos ficam guardados na mesma base
-              de dados partilhada entre telemóvel e computador. Qualquer alteração feita num
-              dispositivo aparece automaticamente nos restantes dispositivos ligados à mesma conta,
-              sem precisar de conta Google ou email.
+              todos os lançamentos, pagamentos, despesas de veículos e gastos de imóveis ficam
+              guardados na mesma base de dados partilhada entre telemóvel e computador. Qualquer
+              alteração feita num dispositivo aparece automaticamente nos restantes dispositivos
+              ligados à mesma conta, sem precisar de conta Google ou email.
             </p>
           </div>
 

@@ -1,6 +1,8 @@
 import type {
   Obligation,
   PaymentRecord,
+  Property,
+  PropertyExpense,
   UserPlanSettings,
   Vehicle,
   VehicleExpense,
@@ -17,6 +19,8 @@ export interface BackupFileV1 {
   payments: PaymentRecord[];
   vehicles: Vehicle[];
   vehicleExpenses: VehicleExpense[];
+  properties: Property[];
+  propertyExpenses: PropertyExpense[];
 }
 
 export function exportBackupJsonFile(
@@ -27,6 +31,8 @@ export function exportBackupJsonFile(
     payments: PaymentRecord[];
     vehicles: Vehicle[];
     vehicleExpenses: VehicleExpense[];
+    properties: Property[];
+    propertyExpenses: PropertyExpense[];
   },
 ): void {
   const payload: BackupFileV1 = {
@@ -39,6 +45,8 @@ export function exportBackupJsonFile(
     payments: data.payments,
     vehicles: data.vehicles,
     vehicleExpenses: data.vehicleExpenses,
+    properties: data.properties,
+    propertyExpenses: data.propertyExpenses,
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -69,6 +77,10 @@ export function parseBackupJsonText(rawText: string): WorkspaceRestorePayload {
   const vehicleExpenses = Array.isArray(obj.vehicleExpenses)
     ? (obj.vehicleExpenses as Partial<VehicleExpense>[])
     : [];
+  const properties = Array.isArray(obj.properties) ? (obj.properties as Partial<Property>[]) : [];
+  const propertyExpenses = Array.isArray(obj.propertyExpenses)
+    ? (obj.propertyExpenses as Partial<PropertyExpense>[])
+    : [];
   const settings =
     obj.settings && typeof obj.settings === 'object'
       ? (obj.settings as Partial<UserPlanSettings>)
@@ -79,6 +91,8 @@ export function parseBackupJsonText(rawText: string): WorkspaceRestorePayload {
     payments.length === 0 &&
     vehicles.length === 0 &&
     vehicleExpenses.length === 0 &&
+    properties.length === 0 &&
+    propertyExpenses.length === 0 &&
     !settings
   ) {
     throw new Error('O ficheiro selecionado não contém dados para importar.');
@@ -90,6 +104,8 @@ export function parseBackupJsonText(rawText: string): WorkspaceRestorePayload {
     payments,
     vehicles,
     vehicleExpenses,
+    properties,
+    propertyExpenses,
     overwriteSettings: Boolean(settings),
   };
 }

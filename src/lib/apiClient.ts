@@ -41,6 +41,10 @@ import {
   type ObligationStatus,
   type PaymentRecord,
   type PayoffStrategy,
+  type Property,
+  type PropertyExpense,
+  type PropertyExpenseCategory,
+  type PropertyType,
   type UserPlanSettings,
   type UserRole,
   type Vehicle,
@@ -78,6 +82,8 @@ export interface WorkspaceResponse {
   payments: PaymentRecord[];
   vehicles: Vehicle[];
   vehicleExpenses: VehicleExpense[];
+  properties: Property[];
+  propertyExpenses: PropertyExpense[];
 }
 
 export interface WorkspaceRestorePayload {
@@ -86,6 +92,8 @@ export interface WorkspaceRestorePayload {
   payments?: Partial<PaymentRecord>[];
   vehicles?: Partial<Vehicle>[];
   vehicleExpenses?: Partial<VehicleExpense>[];
+  properties?: Partial<Property>[];
+  propertyExpenses?: Partial<PropertyExpense>[];
   overwriteSettings?: boolean;
   mergeNewer?: boolean;
 }
@@ -96,6 +104,8 @@ export interface WorkspaceRestoreResponse {
     payments: number;
     vehicles: number;
     vehicleExpenses: number;
+    properties: number;
+    propertyExpenses: number;
   };
   workspace: WorkspaceResponse;
 }
@@ -117,6 +127,28 @@ export interface VehicleExpenseDraftInput {
   dueDate: string;
   isPaid: boolean;
   odometerKm: number;
+  downPayment: number;
+  totalInstallments: number;
+  paidInstallments: number;
+  notes: string;
+}
+
+export interface PropertyDraftInput {
+  name: string;
+  address: string;
+  propertyType: PropertyType;
+  notes: string;
+}
+
+export interface PropertyExpenseDraftInput {
+  propertyId: string;
+  category: PropertyExpenseCategory;
+  title: string;
+  provider: string;
+  amount: number;
+  date: string;
+  dueDate: string;
+  isPaid: boolean;
   downPayment: number;
   totalInstallments: number;
   paidInstallments: number;
@@ -170,6 +202,19 @@ const VALID_VEHICLE_CATEGORIES: VehicleExpenseCategory[] = [
   'workshop',
   'fuel',
   'tolls',
+  'other',
+];
+const VALID_PROPERTY_TYPES: PropertyType[] = ['own', 'rented', 'other'];
+const VALID_PROPERTY_CATEGORIES: PropertyExpenseCategory[] = [
+  'rent',
+  'mortgage',
+  'condo',
+  'water',
+  'electricity',
+  'gas',
+  'telecom',
+  'internet',
+  'maintenance',
   'other',
 ];
 
@@ -450,6 +495,40 @@ function docToVehicleExpense(id: string, data: DocumentData): VehicleExpense {
   };
 }
 
+function docToProperty(id: string, data: DocumentData): Property {
+  return {
+    id,
+    ownerId: String(data.ownerId ?? ''),
+    name: String(data.name ?? ''),
+    address: String(data.address ?? ''),
+    propertyType: VALID_PROPERTY_TYPES.includes(data.propertyType) ? data.propertyType : 'own',
+    notes: String(data.notes ?? ''),
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
+}
+
+function docToPropertyExpense(id: string, data: DocumentData): PropertyExpense {
+  return {
+    id,
+    ownerId: String(data.ownerId ?? ''),
+    propertyId: String(data.propertyId ?? ''),
+    category: VALID_PROPERTY_CATEGORIES.includes(data.category) ? data.category : 'other',
+    title: String(data.title ?? ''),
+    provider: String(data.provider ?? ''),
+    amount: Number(data.amount ?? 0),
+    date: normalizeDateString(data.date, todayISO()),
+    dueDate: normalizeOptionalDateString(data.dueDate),
+    isPaid: Boolean(data.isPaid),
+    downPayment: Number(data.downPayment ?? 0),
+    totalInstallments: Number(data.totalInstallments ?? 0),
+    paidInstallments: Number(data.paidInstallments ?? 0),
+    notes: String(data.notes ?? ''),
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
+}
+
 function sanitizeObligationDraft(ownerId: string, draft: Partial<ObligationDraftInput>) {
   const title = clampString(draft.title, BLUEPRINT_LIMITS.TITLE_MAX) || 'Compromisso';
   const provider = clampString(draft.provider, BLUEPRINT_LIMITS.PROVIDER_MAX);
@@ -589,6 +668,65 @@ function sanitizeVehicleExpenseDraft(ownerId: string, draft: Partial<VehicleExpe
     dueDate,
     isPaid,
     odometerKm,
+    downPayment,
+    totalInstallments,
+    paidInstallments,
+    notes,
+  };
+}
+
+function sanitizePropertyDraft(ownerId: string, draft: Partial<PropertyDraftInput>) {
+  const name = clampString(draft.name, 80) || 'Imóvel';
+  const address = clampString(draft.address, 120);
+  const propertyType: PropertyType = VALID_PROPERTY_TYPES.includes(draft.propertyType as PropertyType)
+    ? (draft.propertyType as PropertyType)
+    : 'own';
+  const notes = clampString(draft.notes, BLUEPRINT_LIMITS.NOTES_MAX);
+  return { ownerId, name, address, propertyType, notes };
+}
+
+function sanitizePropertyExpenseDraft(ownerId: string, draft: Partial<PropertyExpenseDraftInput>) {
+  const propertyId = clampString(draft.propertyId, 128);
+  if (!SAFE_ID_RE.test(propertyId)) {
+    throw new Error('Selecione um imóvel válido.');
+  }
+  const category = VALID_PROPERTY_CATEGORIES.includes(draft.category as PropertyExpenseCategory)
+    ? (draft.category as PropertyExpenseCategory)
+    : 'other';
+  const title = clampString(draft.title, BLUEPRINT_LIMITS.TITLE_MAX) || 'Despesa do Imóvel';
+  const provider = clampString(draft.provider, BLUEPRINT_LIMITS.PROVIDER_MAX);
+  const amount = roundMoney(clampNumber(draft.amount, 0.01, BLUEPRINT_LIMITS.MAX_BUDGET));
+  const date = normalizeDateString(draft.date, todayISO());
+  const dueDate = normalizeOptionalDateString(draft.dueDate);
+  const downPayment =
+    category === 'mortgage' ? roundMoney(clampNumber(draft.downPayment, 0, 100_000_000)) : 0;
+  const totalInstallments =
+    category === 'mortgage'
+      ? Math.round(clampNumber(draft.totalInstallments, 0, BLUEPRINT_LIMITS.MAX_INSTALLMENTS))
+      : 0;
+  const paidInstallments =
+    category === 'mortgage'
+      ? Math.min(
+          totalInstallments > 0 ? totalInstallments : BLUEPRINT_LIMITS.MAX_INSTALLMENTS,
+          Math.round(clampNumber(draft.paidInstallments, 0, BLUEPRINT_LIMITS.MAX_INSTALLMENTS)),
+        )
+      : 0;
+  const isPaid =
+    category === 'mortgage' && totalInstallments > 0
+      ? paidInstallments >= totalInstallments
+      : Boolean(draft.isPaid);
+  const notes = clampString(draft.notes, BLUEPRINT_LIMITS.NOTES_MAX);
+
+  return {
+    ownerId,
+    propertyId,
+    category,
+    title,
+    provider,
+    amount,
+    date,
+    dueDate,
+    isPaid,
     downPayment,
     totalInstallments,
     paidInstallments,
@@ -832,6 +970,8 @@ export interface LiveWorkspaceHandlers {
   onPayments: (payments: PaymentRecord[]) => void;
   onVehicles: (vehicles: Vehicle[]) => void;
   onVehicleExpenses: (expenses: VehicleExpense[]) => void;
+  onProperties: (properties: Property[]) => void;
+  onPropertyExpenses: (expenses: PropertyExpense[]) => void;
   onAccountRevoked: () => void;
   onInitialSyncDone: () => void;
   onError: (error: Error) => void;
@@ -848,6 +988,8 @@ export function subscribeWorkspaceLive(
     payments: false,
     vehicles: false,
     expenses: false,
+    properties: false,
+    propertyExpenses: false,
   };
   let initialNotified = false;
 
@@ -860,7 +1002,9 @@ export function subscribeWorkspaceLive(
       loadedFlags.obligations &&
       loadedFlags.payments &&
       loadedFlags.vehicles &&
-      loadedFlags.expenses
+      loadedFlags.expenses &&
+      loadedFlags.properties &&
+      loadedFlags.propertyExpenses
     ) {
       initialNotified = true;
       handlers.onInitialSyncDone();
@@ -960,6 +1104,36 @@ export function subscribeWorkspaceLive(
     (err) => reportError(err, OperationType.LIST, expensesPath),
   );
 
+  const propertyPath = `accounts/${uid}/properties`;
+  const unsubProperties = onSnapshot(
+    query(collection(db, 'accounts', uid, 'properties'), where('ownerId', '==', uid), limit(200)),
+    (snap) => {
+      const items = snap.docs
+        .map((d) => docToProperty(d.id, d.data()))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      handlers.onProperties(items);
+      markLoaded('properties');
+    },
+    (err) => reportError(err, OperationType.LIST, propertyPath),
+  );
+
+  const propertyExpensesPath = `accounts/${uid}/propertyExpenses`;
+  const unsubPropertyExpenses = onSnapshot(
+    query(
+      collection(db, 'accounts', uid, 'propertyExpenses'),
+      where('ownerId', '==', uid),
+      limit(500),
+    ),
+    (snap) => {
+      const items = snap.docs
+        .map((d) => docToPropertyExpense(d.id, d.data()))
+        .sort((a, b) => b.date.localeCompare(a.date));
+      handlers.onPropertyExpenses(items);
+      markLoaded('propertyExpenses');
+    },
+    (err) => reportError(err, OperationType.LIST, propertyExpensesPath),
+  );
+
   return () => {
     unsubConfig();
     unsubAccount();
@@ -967,6 +1141,8 @@ export function subscribeWorkspaceLive(
     unsubPayments();
     unsubVehicles();
     unsubExpenses();
+    unsubProperties();
+    unsubPropertyExpenses();
   };
 }
 
@@ -996,26 +1172,37 @@ export function subscribeAdminUsersLive(
 export async function fetchWorkspace(_token: string): Promise<WorkspaceResponse> {
   const uid = requireActiveUid();
   try {
-    const [accSnap, cfgSnap, obSnap, paySnap, vehSnap, expSnap] = await Promise.all([
-      getDoc(doc(db, 'accounts', uid)),
-      getDoc(doc(db, 'appSettings', 'global')),
-      getDocs(
-        query(collection(db, 'accounts', uid, 'obligations'), where('ownerId', '==', uid), limit(500)),
-      ),
-      getDocs(
-        query(collection(db, 'accounts', uid, 'payments'), where('ownerId', '==', uid), limit(500)),
-      ),
-      getDocs(
-        query(collection(db, 'accounts', uid, 'vehicles'), where('ownerId', '==', uid), limit(200)),
-      ),
-      getDocs(
-        query(
-          collection(db, 'accounts', uid, 'vehicleExpenses'),
-          where('ownerId', '==', uid),
-          limit(500),
+    const [accSnap, cfgSnap, obSnap, paySnap, vehSnap, expSnap, propSnap, propExpSnap] =
+      await Promise.all([
+        getDoc(doc(db, 'accounts', uid)),
+        getDoc(doc(db, 'appSettings', 'global')),
+        getDocs(
+          query(collection(db, 'accounts', uid, 'obligations'), where('ownerId', '==', uid), limit(500)),
         ),
-      ),
-    ]);
+        getDocs(
+          query(collection(db, 'accounts', uid, 'payments'), where('ownerId', '==', uid), limit(500)),
+        ),
+        getDocs(
+          query(collection(db, 'accounts', uid, 'vehicles'), where('ownerId', '==', uid), limit(200)),
+        ),
+        getDocs(
+          query(
+            collection(db, 'accounts', uid, 'vehicleExpenses'),
+            where('ownerId', '==', uid),
+            limit(500),
+          ),
+        ),
+        getDocs(
+          query(collection(db, 'accounts', uid, 'properties'), where('ownerId', '==', uid), limit(200)),
+        ),
+        getDocs(
+          query(
+            collection(db, 'accounts', uid, 'propertyExpenses'),
+            where('ownerId', '==', uid),
+            limit(500),
+          ),
+        ),
+      ]);
 
     if (!accSnap.exists()) {
       throw new Error('Conta não encontrada.');
@@ -1039,6 +1226,12 @@ export async function fetchWorkspace(_token: string): Promise<WorkspaceResponse>
       vehicleExpenses: expSnap.docs
         .map((d) => docToVehicleExpense(d.id, d.data()))
         .sort((a, b) => b.date.localeCompare(a.date)),
+      properties: propSnap.docs
+        .map((d) => docToProperty(d.id, d.data()))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      propertyExpenses: propExpSnap.docs
+        .map((d) => docToPropertyExpense(d.id, d.data()))
+        .sort((a, b) => b.date.localeCompare(a.date)),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `accounts/${uid}`);
@@ -1056,12 +1249,16 @@ export async function restoreWorkspaceApi(
     const existingPayIds = new Set(current.payments.map((p) => p.id));
     const existingVehIds = new Set(current.vehicles.map((v) => v.id));
     const existingExpIds = new Set(current.vehicleExpenses.map((ve) => ve.id));
+    const existingPropIds = new Set(current.properties.map((p) => p.id));
+    const existingPropExpIds = new Set(current.propertyExpenses.map((pe) => pe.id));
 
     const ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, unknown>; merge?: boolean }> = [];
     let restoredOb = 0;
     let restoredPay = 0;
     let restoredVeh = 0;
     let restoredExp = 0;
+    let restoredProp = 0;
+    let restoredPropExp = 0;
 
     if (payload.overwriteSettings && payload.settings) {
       ops.push({
@@ -1174,6 +1371,41 @@ export async function restoreWorkspaceApi(
       restoredExp += 1;
     }
 
+    for (const rawProp of payload.properties ?? []) {
+      const id = normalizeSafeId(rawProp.id, 'prop');
+      if (existingPropIds.has(id)) continue;
+      existingPropIds.add(id);
+      const clean = sanitizePropertyDraft(uid, rawProp);
+      ops.push({
+        ref: doc(db, 'accounts', uid, 'properties', id),
+        data: {
+          ...clean,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+      restoredProp += 1;
+    }
+
+    for (const rawPropExp of payload.propertyExpenses ?? []) {
+      const id = normalizeSafeId(rawPropExp.id, 'pexp');
+      const propId = typeof rawPropExp.propertyId === 'string' ? rawPropExp.propertyId.trim() : '';
+      if (existingPropExpIds.has(id) || !SAFE_ID_RE.test(propId) || !existingPropIds.has(propId)) {
+        continue;
+      }
+      existingPropExpIds.add(id);
+      const clean = sanitizePropertyExpenseDraft(uid, { ...rawPropExp, propertyId: propId });
+      ops.push({
+        ref: doc(db, 'accounts', uid, 'propertyExpenses', id),
+        data: {
+          ...clean,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+      restoredPropExp += 1;
+    }
+
     for (let i = 0; i < ops.length; i += 400) {
       const chunk = ops.slice(i, i + 400);
       const batch = writeBatch(db);
@@ -1194,6 +1426,8 @@ export async function restoreWorkspaceApi(
         payments: restoredPay,
         vehicles: restoredVeh,
         vehicleExpenses: restoredExp,
+        properties: restoredProp,
+        propertyExpenses: restoredPropExp,
       },
       workspace: updatedWorkspace,
     };
@@ -1908,6 +2142,246 @@ export async function deleteVehicleExpenseApi(
   const path = `accounts/${uid}/vehicleExpenses/${id}`;
   try {
     await deleteDoc(doc(db, 'accounts', uid, 'vehicleExpenses', id));
+    return { ok: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- PROPERTY API ---
+export async function createPropertyApi(
+  _token: string,
+  draft: PropertyDraftInput,
+): Promise<{ property: Property }> {
+  const uid = requireActiveUid();
+  const id = createDocId('prop');
+  const path = `accounts/${uid}/properties/${id}`;
+  const clean = sanitizePropertyDraft(uid, draft);
+  try {
+    await setDoc(doc(db, 'accounts', uid, 'properties', id), {
+      ...clean,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const now = new Date().toISOString();
+    return {
+      property: {
+        id,
+        ...clean,
+        createdAt: now,
+        updatedAt: now,
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePropertyApi(
+  _token: string,
+  id: string,
+  draft: PropertyDraftInput,
+): Promise<{ property: Property }> {
+  const uid = requireActiveUid();
+  const path = `accounts/${uid}/properties/${id}`;
+  const clean = sanitizePropertyDraft(uid, draft);
+  try {
+    await updateDoc(doc(db, 'accounts', uid, 'properties', id), {
+      name: clean.name,
+      address: clean.address,
+      propertyType: clean.propertyType,
+      notes: clean.notes,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      property: {
+        id,
+        ...clean,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePropertyApi(_token: string, id: string): Promise<{ ok: boolean }> {
+  const uid = requireActiveUid();
+  const path = `accounts/${uid}/properties/${id}`;
+  try {
+    const expSnap = await getDocs(
+      query(
+        collection(db, 'accounts', uid, 'propertyExpenses'),
+        where('ownerId', '==', uid),
+        where('propertyId', '==', id),
+        limit(400),
+      ),
+    );
+    const batch = writeBatch(db);
+    for (const d of expSnap.docs) {
+      batch.delete(d.ref);
+    }
+    batch.delete(doc(db, 'accounts', uid, 'properties', id));
+    await batch.commit();
+    return { ok: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createPropertyExpenseApi(
+  _token: string,
+  draft: PropertyExpenseDraftInput,
+): Promise<{ expense: PropertyExpense }> {
+  const uid = requireActiveUid();
+  const id = createDocId('pexp');
+  const path = `accounts/${uid}/propertyExpenses/${id}`;
+  const clean = sanitizePropertyExpenseDraft(uid, draft);
+  try {
+    await setDoc(doc(db, 'accounts', uid, 'propertyExpenses', id), {
+      ...clean,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const now = new Date().toISOString();
+    return {
+      expense: {
+        id,
+        ...clean,
+        createdAt: now,
+        updatedAt: now,
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePropertyExpenseApi(
+  _token: string,
+  id: string,
+  draft: PropertyExpenseDraftInput,
+): Promise<{ expense: PropertyExpense }> {
+  const uid = requireActiveUid();
+  const path = `accounts/${uid}/propertyExpenses/${id}`;
+  const clean = sanitizePropertyExpenseDraft(uid, draft);
+  try {
+    await updateDoc(doc(db, 'accounts', uid, 'propertyExpenses', id), {
+      propertyId: clean.propertyId,
+      category: clean.category,
+      title: clean.title,
+      provider: clean.provider,
+      amount: clean.amount,
+      date: clean.date,
+      dueDate: clean.dueDate,
+      isPaid: clean.isPaid,
+      downPayment: clean.downPayment,
+      totalInstallments: clean.totalInstallments,
+      paidInstallments: clean.paidInstallments,
+      notes: clean.notes,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      expense: {
+        id,
+        ...clean,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function togglePropertyExpensePaidApi(
+  _token: string,
+  id: string,
+  isPaid?: boolean,
+): Promise<{ expense: PropertyExpense }> {
+  const uid = requireActiveUid();
+  const expRef = doc(db, 'accounts', uid, 'propertyExpenses', id);
+  const path = `accounts/${uid}/propertyExpenses/${id}`;
+  try {
+    const snap = await getDoc(expRef);
+    if (!snap.exists()) {
+      throw new Error('Despesa de imóvel não encontrada.');
+    }
+    const existing = docToPropertyExpense(id, snap.data());
+    const nextIsPaid = typeof isPaid === 'boolean' ? isPaid : !existing.isPaid;
+    await updateDoc(expRef, {
+      isPaid: nextIsPaid,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      expense: {
+        ...existing,
+        isPaid: nextIsPaid,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function payPropertyExpenseInstallmentApi(
+  _token: string,
+  id: string,
+  options: { count?: number; advanceDueDate?: boolean; revert?: boolean },
+): Promise<{ expense: PropertyExpense }> {
+  const uid = requireActiveUid();
+  const expRef = doc(db, 'accounts', uid, 'propertyExpenses', id);
+  const path = `accounts/${uid}/propertyExpenses/${id}`;
+  try {
+    const snap = await getDoc(expRef);
+    if (!snap.exists()) {
+      throw new Error('Despesa de imóvel não encontrada.');
+    }
+    const existing = docToPropertyExpense(id, snap.data());
+    const count = Math.max(1, Math.round(options.count ?? 1));
+    const delta = options.revert ? -count : count;
+
+    const maxInstallments =
+      existing.totalInstallments > 0
+        ? existing.totalInstallments
+        : BLUEPRINT_LIMITS.MAX_INSTALLMENTS;
+    const nextPaid = Math.min(maxInstallments, Math.max(0, existing.paidInstallments + delta));
+    const nextIsPaid = existing.totalInstallments > 0 ? nextPaid >= existing.totalInstallments : existing.isPaid;
+
+    let nextDueDate = existing.dueDate;
+    if (options.advanceDueDate && existing.dueDate) {
+      nextDueDate = addMonthsISO(existing.dueDate, delta);
+    }
+
+    await updateDoc(expRef, {
+      paidInstallments: nextPaid,
+      dueDate: nextDueDate,
+      isPaid: nextIsPaid,
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      expense: {
+        ...existing,
+        paidInstallments: nextPaid,
+        dueDate: nextDueDate,
+        isPaid: nextIsPaid,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePropertyExpenseApi(
+  _token: string,
+  id: string,
+): Promise<{ ok: boolean }> {
+  const uid = requireActiveUid();
+  const path = `accounts/${uid}/propertyExpenses/${id}`;
+  try {
+    await deleteDoc(doc(db, 'accounts', uid, 'propertyExpenses', id));
     return { ok: true };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
