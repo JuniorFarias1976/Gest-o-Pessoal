@@ -22,7 +22,12 @@ import {
 } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import type { VehicleDraftInput, VehicleExpenseDraftInput } from '../lib/apiClient';
-import { formatCurrency, formatShortDate, getTodayISO } from '../lib/financeUtils';
+import {
+  formatCurrency,
+  formatShortDate,
+  getTodayISO,
+  getVehicleExpenseMetrics as getExpenseMetrics,
+} from '../lib/financeUtils';
 import {
   VEHICLE_CATEGORY_META,
   type CurrencyCode,
@@ -108,44 +113,6 @@ const VEHICLE_CATEGORIES: VehicleExpenseCategory[] = [
   'tolls',
   'other',
 ];
-
-function getExpenseMetrics(exp: VehicleExpense) {
-  const totalInstallments = exp.category === 'installment' ? exp.totalInstallments || 0 : 0;
-  const downPayment = exp.category === 'installment' ? exp.downPayment || 0 : 0;
-  const paidInstallments = exp.category === 'installment' ? exp.paidInstallments || 0 : 0;
-
-  if (exp.category === 'installment' && totalInstallments > 0) {
-    const clampedPaid = Math.min(totalInstallments, Math.max(0, paidInstallments));
-    const remainingCount = Math.max(0, totalInstallments - clampedPaid);
-    const paidAmount = downPayment + clampedPaid * exp.amount;
-    const pendingAmount = remainingCount * exp.amount;
-    const totalAmount = paidAmount + pendingAmount;
-    const progressPct = Math.round((clampedPaid / totalInstallments) * 100);
-    return {
-      isPlan: true,
-      downPayment,
-      totalInstallments,
-      paidInstallments: clampedPaid,
-      remainingCount,
-      paidAmount,
-      pendingAmount,
-      totalAmount,
-      progressPct,
-    };
-  }
-
-  return {
-    isPlan: false,
-    downPayment: 0,
-    totalInstallments: 0,
-    paidInstallments: 0,
-    remainingCount: 0,
-    paidAmount: exp.isPaid ? exp.amount : 0,
-    pendingAmount: exp.isPaid ? 0 : exp.amount,
-    totalAmount: exp.amount,
-    progressPct: exp.isPaid ? 100 : 0,
-  };
-}
 
 function VehicleCategoryIcon({ category }: { category: VehicleExpenseCategory }) {
   const cls = 'w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0';

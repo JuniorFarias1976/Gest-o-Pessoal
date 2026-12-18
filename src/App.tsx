@@ -84,11 +84,13 @@ import { auth } from './lib/firebase';
 import { exportBackupJsonFile } from './lib/persistentMirror';
 import {
   computePaymentPlan,
+  computeVehicleOverviewSummary,
   daysUntilDate,
   formatCurrency,
   formatShortDate,
   getObligationUrgency,
   getRecurringContractTotal,
+  getTodayISO,
 } from './lib/financeUtils';
 import {
   CATEGORY_META,
@@ -430,8 +432,16 @@ export default function App() {
         years.add(p.paidDate.slice(0, 4));
       }
     }
+    for (const exp of vehicleExpenses) {
+      if (exp.date && exp.date.length >= 4) {
+        years.add(exp.date.slice(0, 4));
+      }
+      if (exp.dueDate && exp.dueDate.length >= 4) {
+        years.add(exp.dueDate.slice(0, 4));
+      }
+    }
     return Array.from(years).sort((a, b) => a.localeCompare(b));
-  }, [obligations, payments]);
+  }, [obligations, payments, vehicleExpenses]);
 
   const obligationMatchesYear = (ob: Obligation, targetYearStr: string): boolean => {
     if (targetYearStr === 'all') return true;
@@ -486,6 +496,50 @@ export default function App() {
       ),
     [yearScopedObligations, effectiveSettings.monthlyBudget, effectiveSettings.payoffStrategy],
   );
+
+  const yearScopedVehicleExpenses = useMemo(() => {
+    if (yearFilter === 'all') return vehicleExpenses;
+    return vehicleExpenses.filter((exp) => {
+      const matchesDate = exp.date.startsWith(yearFilter);
+      const matchesDue = exp.dueDate ? exp.dueDate.startsWith(yearFilter) : false;
+      return matchesDate || matchesDue;
+    });
+  }, [vehicleExpenses, yearFilter]);
+
+  const currentMonthPrefix = getTodayISO().slice(0, 7);
+  const currentMonthLabel = useMemo(() => {
+    const label = new Intl.DateTimeFormat('pt-PT', {
+      month: 'short',
+      year: 'numeric',
+    }).format(new Date());
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  }, []);
+
+  const vehicleSummary = useMemo(
+    () => computeVehicleOverviewSummary(vehicles, yearScopedVehicleExpenses, currentMonthPrefix),
+    [vehicles, yearScopedVehicleExpenses, currentMonthPrefix],
+  );
+
+  const obligationsTotalContracted = useMemo(() => {
+    let total = 0;
+    for (const ob of yearScopedObligations) {
+      if (ob.kind === 'recurring') {
+        total += getRecurringContractTotal(ob);
+      } else {
+        total += ob.totalAmount > 0 ? ob.totalAmount : ob.remainingAmount;
+      }
+    }
+    return Math.round(total * 100) / 100;
+  }, [yearScopedObligations]);
+
+  const combinedPendingBalance =
+    Math.round((planSummary.totalDebtBalance + vehicleSummary.totalPending) * 100) / 100;
+  const combinedMonthlyCommitment =
+    Math.round((planSummary.requiredMonthlyMinimum + vehicleSummary.monthlyInstallmentCommitment) * 100) / 100;
+  const combinedTotalSpending =
+    Math.round((obligationsTotalContracted + vehicleSummary.totalAll) * 100) / 100;
+  const currentMonthCombinedOutflow =
+    Math.round((planSummary.requiredMonthlyMinimum + vehicleSummary.currentMonthSpent) * 100) / 100;
 
   const filteredObligations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1138,12 +1192,14 @@ export default function App() {
                     Saldo Devedor Total
                   </span>
                   <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
-                    {formatCurrency(planSummary.totalDebtBalance, currency)}
+                    {formatCurrency(combinedPendingBalance, currency)}
                   </p>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
-                    {yearFilter === 'all'
-                      ? 'Cartões e financiamentos ativos'
-                      : `Cartões e financiamentos · ${yearFilter}`}
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
+                    {vehicleSummary.totalPending > 0
+                      ? `Dívidas: ${formatCurrency(planSummary.totalDebtBalance, currency)} · Veículos: ${formatCurrency(vehicleSummary.totalPending, currency)}`
+                      : yearFilter === 'all'
+                        ? 'Cartões e financiamentos ativos'
+                        : `Cartões e financiamentos · ${yearFilter}`}
                   </span>
                 </div>
 
@@ -1152,10 +1208,12 @@ export default function App() {
                     Compromisso Mensal
                   </span>
                   <p className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1.5">
-                    {formatCurrency(planSummary.requiredMonthlyMinimum, currency)}
+                    {formatCurrency(combinedMonthlyCommitment, currency)}
                   </p>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
-                    Orçamento: {formatCurrency(effectiveSettings.monthlyBudget, currency)}/mês
+                    {vehicleSummary.monthlyInstallmentCommitment > 0
+                      ? `Compromissos: ${formatCurrency(planSummary.requiredMonthlyMinimum, currency)} · Veículos: ${formatCurrency(vehicleSummary.monthlyInstallmentCommitment, currency)}`
+                      : `Orçamento: ${formatCurrency(effectiveSettings.monthlyBudget, currency)}/mês`}
                   </span>
                 </div>
 
@@ -1175,7 +1233,9 @@ export default function App() {
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
                     {overviewUrgentItems.length > 0
                       ? 'Atrasados ou a vencer em breve'
-                      : 'Todos os prazos sob controlo'}
+                      : vehicleSummary.pendingCount > 0
+                        ? `${vehicleSummary.pendingCount} pendente(s) em veículos`
+                        : 'Todos os prazos sob controlo'}
                   </span>
                 </div>
 
@@ -1199,6 +1259,229 @@ export default function App() {
                   </button>
                 </div>
               </div>
+
+              {/* Consolidated General Spending Overview (Obligations + Vehicles) */}
+              <section
+                aria-label="Custos dos Veículos e Noção Geral de Gastos"
+                className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+              >
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 dark:tracking-[0.01em]">
+                      Custos dos Veículos e Noção Geral de Gastos
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Consolidado de compromissos financeiros e despesas automóveis ·{' '}
+                      {yearFilter === 'all' ? 'Todos os anos' : yearFilter}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('vehicles')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Car className="w-3.5 h-3.5" />
+                    Gerir Veículos
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800">
+                  <div className="p-5">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Total Geral de Gastos
+                    </span>
+                    <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                      {formatCurrency(combinedTotalSpending, currency)}
+                    </p>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
+                      Compromissos: {formatCurrency(obligationsTotalContracted, currency)} · Veículos:{' '}
+                      {formatCurrency(vehicleSummary.totalAll, currency)}
+                    </span>
+                  </div>
+
+                  <div className="p-5">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Custos dos Veículos
+                    </span>
+                    <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                      {formatCurrency(vehicleSummary.totalAll, currency)}
+                    </p>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block">
+                      {vehicles.length} {vehicles.length === 1 ? 'veículo' : 'veículos'} ·{' '}
+                      {yearScopedVehicleExpenses.length}{' '}
+                      {yearScopedVehicleExpenses.length === 1 ? 'registo' : 'registos'}
+                    </span>
+                  </div>
+
+                  <div className="p-5">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Veículos: Pago vs. Pendente
+                    </span>
+                    <p className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-1">
+                      {formatCurrency(vehicleSummary.totalPaid, currency)}
+                    </p>
+                    <span
+                      className={`text-[11px] mt-1 block font-mono tabular-nums ${
+                        vehicleSummary.totalPending > 0
+                          ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      Por pagar: {formatCurrency(vehicleSummary.totalPending, currency)}
+                    </span>
+                  </div>
+
+                  <div className="p-5">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Fluxo em {currentMonthLabel}
+                    </span>
+                    <p className="text-xl font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400 mt-1">
+                      {formatCurrency(currentMonthCombinedOutflow, currency)}
+                    </p>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 block font-mono tabular-nums">
+                      Obrigações: {formatCurrency(planSummary.requiredMonthlyMinimum, currency)} ·
+                      Veículos: {formatCurrency(vehicleSummary.currentMonthSpent, currency)}
+                    </span>
+                  </div>
+                </div>
+
+                {vehicles.length > 0 || yearScopedVehicleExpenses.length > 0 ? (
+                  <div className="border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800">
+                    <div className="p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          Distribuição por Tipo de Despesa Automóvel
+                        </span>
+                        <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {formatCurrency(vehicleSummary.totalAll, currency)}
+                        </span>
+                      </div>
+
+                      {vehicleSummary.totalAll > 0 && (
+                        <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                          {vehicleSummary.fuelAndTolls > 0 && (
+                            <div
+                              className="h-full bg-teal-600 dark:bg-teal-500"
+                              style={{
+                                width: `${Math.round((vehicleSummary.fuelAndTolls / vehicleSummary.totalAll) * 100)}%`,
+                              }}
+                            />
+                          )}
+                          {vehicleSummary.maintenanceAndLegal > 0 && (
+                            <div
+                              className="h-full bg-amber-500 dark:bg-amber-400"
+                              style={{
+                                width: `${Math.round((vehicleSummary.maintenanceAndLegal / vehicleSummary.totalAll) * 100)}%`,
+                              }}
+                            />
+                          )}
+                          {vehicleSummary.installmentsAndOther > 0 && (
+                            <div
+                              className="h-full bg-slate-500 dark:bg-slate-400"
+                              style={{
+                                width: `${Math.round((vehicleSummary.installmentsAndOther / vehicleSummary.totalAll) * 100)}%`,
+                              }}
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      <div className="space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-teal-600 dark:bg-teal-500 inline-block shrink-0" />
+                            Combustíveis e Portagens
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                            {formatCurrency(vehicleSummary.fuelAndTolls, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-amber-500 dark:bg-amber-400 inline-block shrink-0" />
+                            IUC, Seguros, Inspeção e Oficinas
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                            {formatCurrency(vehicleSummary.maintenanceAndLegal, currency)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                            <span className="w-2.5 h-2.5 rounded-xs bg-slate-500 dark:bg-slate-400 inline-block shrink-0" />
+                            Prestações da Compra e Outros
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                            {formatCurrency(vehicleSummary.installmentsAndOther, currency)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          Gastos por Veículo
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('vehicles')}
+                          className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          Ver detalhes
+                        </button>
+                      </div>
+
+                      {vehicleSummary.perVehicle.length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                          Despesas registadas sem veículo associado.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                          {vehicleSummary.perVehicle.map((row) => (
+                            <div
+                              key={row.vehicle.id}
+                              className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {row.vehicle.name}
+                                  {row.vehicle.plate && (
+                                    <span className="text-slate-500 dark:text-slate-400 font-normal font-mono ml-1.5">
+                                      · {row.vehicle.plate}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                  {row.count} {row.count === 1 ? 'registo' : 'registos'}
+                                  {row.pending > 0
+                                    ? ` · Pendente: ${formatCurrency(row.pending, currency)}`
+                                    : ' · Tudo pago'}
+                                </div>
+                              </div>
+                              <div className="text-right font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100 shrink-0">
+                                {formatCurrency(row.total, currency)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                    <span>
+                      Nenhum veículo ou despesa automóvel registada ainda para somar aos gastos gerais.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('vehicles')}
+                      className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer whitespace-nowrap"
+                    >
+                      Adicionar Veículo
+                    </button>
+                  </div>
+                )}
+              </section>
 
               {!dataLoading && yearScopedObligations.length > 0 && (
                 <ExecutiveCashflowChart

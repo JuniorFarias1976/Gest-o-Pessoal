@@ -3,6 +3,8 @@ import {
   type CurrencyCode,
   type Obligation,
   type PayoffStrategy,
+  type Vehicle,
+  type VehicleExpense,
 } from '../types/finance';
 
 export function emailToDocId(email: string): string {
@@ -76,6 +78,157 @@ export function getRecurringContractTotal(
   if (ob.totalAmount > 0) return ob.totalAmount;
   const months = CONTRACT_PERIOD_META[ob.contractPeriod ?? 'monthly']?.months ?? 1;
   return Math.round(ob.installmentAmount * months * 100) / 100;
+}
+
+export interface VehicleExpenseMetrics {
+  isPlan: boolean;
+  downPayment: number;
+  totalInstallments: number;
+  paidInstallments: number;
+  remainingCount: number;
+  paidAmount: number;
+  pendingAmount: number;
+  totalAmount: number;
+  progressPct: number;
+}
+
+export function getVehicleExpenseMetrics(exp: VehicleExpense): VehicleExpenseMetrics {
+  const totalInstallments = exp.category === 'installment' ? exp.totalInstallments || 0 : 0;
+  const downPayment = exp.category === 'installment' ? exp.downPayment || 0 : 0;
+  const paidInstallments = exp.category === 'installment' ? exp.paidInstallments || 0 : 0;
+
+  if (exp.category === 'installment' && totalInstallments > 0) {
+    const clampedPaid = Math.min(totalInstallments, Math.max(0, paidInstallments));
+    const remainingCount = Math.max(0, totalInstallments - clampedPaid);
+    const paidAmount = downPayment + clampedPaid * exp.amount;
+    const pendingAmount = remainingCount * exp.amount;
+    const totalAmount = paidAmount + pendingAmount;
+    const progressPct = Math.round((clampedPaid / totalInstallments) * 100);
+    return {
+      isPlan: true,
+      downPayment,
+      totalInstallments,
+      paidInstallments: clampedPaid,
+      remainingCount,
+      paidAmount,
+      pendingAmount,
+      totalAmount,
+      progressPct,
+    };
+  }
+
+  return {
+    isPlan: false,
+    downPayment: 0,
+    totalInstallments: 0,
+    paidInstallments: 0,
+    remainingCount: 0,
+    paidAmount: exp.isPaid ? exp.amount : 0,
+    pendingAmount: exp.isPaid ? 0 : exp.amount,
+    totalAmount: exp.amount,
+    progressPct: exp.isPaid ? 100 : 0,
+  };
+}
+
+export interface VehicleOverviewRow {
+  vehicle: Vehicle;
+  total: number;
+  paid: number;
+  pending: number;
+  count: number;
+}
+
+export interface VehicleOverviewSummary {
+  totalAll: number;
+  totalPaid: number;
+  totalPending: number;
+  pendingCount: number;
+  monthlyInstallmentCommitment: number;
+  currentMonthSpent: number;
+  fuelAndTolls: number;
+  maintenanceAndLegal: number;
+  installmentsAndOther: number;
+  perVehicle: VehicleOverviewRow[];
+}
+
+export function computeVehicleOverviewSummary(
+  vehicles: Vehicle[],
+  expenses: VehicleExpense[],
+  referenceMonthPrefix = getTodayISO().slice(0, 7),
+): VehicleOverviewSummary {
+  let totalAll = 0;
+  let totalPaid = 0;
+  let totalPending = 0;
+  let pendingCount = 0;
+  let monthlyInstallmentCommitment = 0;
+  let currentMonthRegular = 0;
+  let fuelAndTolls = 0;
+  let maintenanceAndLegal = 0;
+  let installmentsAndOther = 0;
+
+  const perVehicleMap = new Map<string, { total: number; paid: number; pending: number; count: number }>();
+
+  for (const exp of expenses) {
+    const m = getVehicleExpenseMetrics(exp);
+    totalAll += m.totalAmount;
+    totalPaid += m.paidAmount;
+    totalPending += m.pendingAmount;
+
+    if (m.isPlan ? m.remainingCount > 0 : !exp.isPaid) {
+      pendingCount += 1;
+    }
+
+    if (exp.category === 'installment') {
+      if (m.isPlan ? m.remainingCount > 0 : !exp.isPaid) {
+        monthlyInstallmentCommitment += exp.amount;
+      }
+    } else if (exp.date && exp.date.startsWith(referenceMonthPrefix)) {
+      currentMonthRegular += m.totalAmount;
+    }
+
+    if (exp.category === 'fuel' || exp.category === 'tolls') {
+      fuelAndTolls += m.totalAmount;
+    } else if (
+      exp.category === 'iuc' ||
+      exp.category === 'inspection' ||
+      exp.category === 'insurance' ||
+      exp.category === 'workshop'
+    ) {
+      maintenanceAndLegal += m.totalAmount;
+    } else {
+      installmentsAndOther += m.totalAmount;
+    }
+
+    const cur = perVehicleMap.get(exp.vehicleId) ?? { total: 0, paid: 0, pending: 0, count: 0 };
+    cur.total += m.totalAmount;
+    cur.paid += m.paidAmount;
+    cur.pending += m.pendingAmount;
+    cur.count += 1;
+    perVehicleMap.set(exp.vehicleId, cur);
+  }
+
+  const perVehicle: VehicleOverviewRow[] = vehicles
+    .map((vehicle) => {
+      const stats = perVehicleMap.get(vehicle.id) ?? { total: 0, paid: 0, pending: 0, count: 0 };
+      return {
+        vehicle,
+        ...stats,
+      };
+    })
+    .sort((a, b) => b.total - a.total);
+
+  return {
+    totalAll: Math.round(totalAll * 100) / 100,
+    totalPaid: Math.round(totalPaid * 100) / 100,
+    totalPending: Math.round(totalPending * 100) / 100,
+    pendingCount,
+    monthlyInstallmentCommitment: Math.round(monthlyInstallmentCommitment * 100) / 100,
+    currentMonthSpent: Math.round((currentMonthRegular + monthlyInstallmentCommitment) * 100) / 100,
+    fuelAndTolls: Math.round(fuelAndTolls * 100) / 100,
+    maintenanceAndLegal: Math.round(maintenanceAndLegal * 100) / 100,
+    installmentsAndOther: Math.round(installmentsAndOther * 100) / 100,
+    perVehicle,
+  };
 }
 
 export function formatShortDate(isoDate: string): string {
